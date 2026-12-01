@@ -153,6 +153,13 @@ input.i,textarea.i,select.i{width:100%;padding:9px 10px;border:1px solid var(--l
 .mchip{border:1px solid var(--line);background:#f3f8f1;border-radius:8px;padding:5px 9px;margin:3px;font-size:12px;font-weight:600;color:#2c5a1d;display:inline-flex;align-items:center;gap:5px}
 .mchip.off{background:#eceff4;color:var(--soft);text-decoration:none}
 .hidbox{margin-top:10px;background:#fff;border-radius:12px;padding:8px 12px;font-size:13px}
+.trf-quadro{background:var(--card);border-radius:12px;padding:12px 14px;box-shadow:0 1px 3px rgba(0,0,0,.06);margin-bottom:14px}
+.trf-tit{font-family:'Barlow Condensed';font-size:20px;font-weight:700;color:var(--navy);margin-bottom:8px}
+.trf-lado{display:flex;gap:12px;align-items:flex-start;border-radius:10px;padding:10px;margin-top:8px}
+.trf-lado.sobe{background:#eef4ff;border-left:5px solid var(--navy)} .trf-lado.desce{background:#fff4ec;border-left:5px solid var(--orange)}
+.trf-dir{font-family:'Barlow Condensed';font-weight:700;font-size:19px;min-width:120px} .trf-dir small{display:block;font-family:Inter;font-size:11px;font-weight:500;color:var(--soft)}
+.trf-corpo{flex:1;line-height:1.7}
+.trf-h{font-family:'Barlow Condensed';font-size:19px;color:var(--navy);margin:16px 0 8px}
 .loc.gr{background:#eceff4;color:var(--soft)}
 @media print{.xbtn,.hidbox,.msgpanel,header,nav.tabs,.toolbar,.srcline,#loading{display:none!important}main{padding:0}.d1 tr.det{display:table-row!important}}
 @media (max-width:700px){.search{width:100%}.datenav{margin-left:0}.vgrid{grid-template-columns:1fr}}
@@ -194,7 +201,7 @@ input.i,textarea.i,select.i{width:100%;padding:9px 10px;border:1px solid var(--l
   <button data-t="hoje">📋 Alinhamento Hoje</button>
   <button data-t="d1">🗓 Alinhamento D+1</button>
   <button data-t="inv">🔍 Inventário × Ontem</button>
-  <button data-t="trf">🚛 Transferência SP</button>
+  <button data-t="trf">🚛 Transferência SP ⇄ SC</button>
 </nav>
 <main id="main"></main>
 <div id="loading" class="hidden">Carregando…</div>
@@ -204,7 +211,7 @@ input.i,textarea.i,select.i{width:100%;padding:9px 10px;border:1px solid var(--l
 /* ============================================================
    CONFIGURAÇÃO
    ============================================================ */
-const APP_VERSION = '2026.12.01-1';
+const APP_VERSION = '2026.12.01-2';
 
 // Conferência Geral (Firestore + Auth) — mesmo projeto do conferente.html
 const FB_CONF = {
@@ -532,6 +539,7 @@ async function loadAll(full){
   } finally { S.loading = false; hideLoading(); }
   subscribeOps();
   subscribeTrf();
+  subscribeTrfCfg();
   render();
 }
 
@@ -1202,7 +1210,7 @@ async function trfCarregarPlanilha(full){
     P[id] = { id, data: chegada, dataTs: startOfDay(chegada), aba, abas:[aba], gid: c.gid, fonte:'planilha',
       itens: R.itens.map(it => Object.assign({}, it, { lin: aba+'#'+it.lin })), info: R.info, tot: Object.assign({}, R.tot), repetidas: R.repetidas };
   });
-  S.trfPlan = P; S.trfPlanErro = ''; S.trfPlanEm = new Date();
+  S.trfPlan = P; S.trfTabs = Object.keys(tabs); S.trfPlanErro = ''; S.trfPlanEm = new Date();
   trfIndexar();
 }
 function subscribeTrf(){
@@ -1260,38 +1268,127 @@ function trfOnde(it, t, linhas){
   return { c:'tr', t:'Em trânsito SP → Matriz' };
 }
 
+/* ---------- TRANSFERÊNCIA SP ⇄ ITAJAÍ — mesmas premissas do conferente.html (Conferência Geral) ----------
+   • SOBE (SC × SP, Itajaí → SP): o veículo da transferência que tem SAÍDA (embarque/entrega) na Programação do dia.
+   • DESCE (SP × SC, SP → Itajaí): escolha manual (config/transferenciaSP.descidas[dd-mm-aaaa])
+     › placa citada no cabeçalho da aba › o outro veículo da transferência.
+   • NFs que descem = aba mais recente da planilha TRANSFERÊNCIAS 2026 entre D-1 e D-4
+     (aba = dia de saída de SP; sem aba em D-1 → usa a anterior, com aviso "há N dias").
+   • Veículos padrão trocáveis em config/transferenciaSP { veiculos:[{placa,motorista}] } (mesmo doc do conferente). */
+const TRF_SP_PADRAO = [
+  { placa: 'AJQ3G51/NVR6H65', motorista: 'RENATO'  },
+  { placa: 'QSU6I78/SUR8B97', motorista: 'RICARDO' },
+];
+S.trfCfg = { veiculos: TRF_SP_PADRAO, descidas: {} }; S.trfCfgUnsub = null; S.trfDia = null; S.trfTabs = [];
+function subscribeTrfCfg(){
+  if (S.trfCfgUnsub) return;
+  S.trfCfgUnsub = fs.collection('config').doc('transferenciaSP').onSnapshot(s => {
+    const d = s.exists ? s.data() : {};
+    const l = Array.isArray(d.veiculos) ? d.veiculos.filter(v => v && plates(v.placa).length) : [];
+    S.trfCfg = { veiculos: l.length ? l : TRF_SP_PADRAO, descidas: d.descidas || {} };
+    render();
+  }, err => console.warn('config/transferenciaSP', err));
+}
+const trfMesmoVeic = (a, b) => { const B = new Set(plates(b)); return plates(a).some(p => B.has(p)); };
+const trfVeicDaPlaca = p => S.trfCfg.veiculos.find(v => trfMesmoVeic(v.placa, p)) || null;
+const trfPlacaHtml = p => '<span class="plate sm">'+esc(plates(p).join(' / ') || p)+'</span>';
+const trfEhSaida = r => (r.tipo === 'EMBARQUE' || r.tipo === 'ENTREGA') && !/fechar|nao contr|n\/contr|n contratado/.test(norm(r.op));
+// aba de saída de SP que chega no dia D: a mais recente entre D-1 e D-4
+function trfAbaDe(D){
+  for (let k = 1; k <= 4; k++) { const a = addD(D, -k); if (S.trfTabs.includes(a)) return { aba: a, dias: k }; }
+  return null;
+}
+function trfDocDaAba(aba){ return trfLista().find(t => (t.abas||[]).includes(aba)) || null; }
+// monta o quadro do dia D: quem sobe, quem desce, NFs de cada sentido
+function trfDoDia(D){
+  const dia = S.days[D], vs = S.trfCfg.veiculos;
+  const linhas = (dia && dia.status === 'ok') ? dia.rows : [];
+  const sobeRows = v => linhas.filter(r => trfEhSaida(r) && trfMesmoVeic(r.placaTxt, v.placa));
+  const sobe = vs.find(v => sobeRows(v).length) || null;
+  const ab = trfAbaDe(D);
+  const doc = ab ? trfDocDaAba(ab.aba) : (trfLista().find(t => !t.aba && t.data === D) || null);   // sem aba: importação manual antiga do dia
+  let desce = null, como = '';
+  const man = S.trfCfg.descidas[alinId(D)];
+  if (man) { desce = trfVeicDaPlaca(man) || { placa: man, motorista: '' }; como = 'escolhido manualmente'; }
+  if (!desce && doc) { const pInfo = (doc.info||[]).map(x => plates(x.v).join('/')).find(Boolean); if (pInfo) { desce = trfVeicDaPlaca(pInfo) || { placa: pInfo, motorista: '' }; como = 'placa do cabeçalho da aba'; } }
+  if (!desce) { const outros = vs.filter(v => !sobe || !trfMesmoVeic(v.placa, sobe.placa)); if (outros.length === 1 || (outros.length && sobe)) { desce = outros[0]; como = 'o outro veículo da transferência'; } }
+  // Programação: entradas já lançadas no veículo que desce (o conferente não duplica essas NFs)
+  const nfsProg = new Set();
+  if (desce) linhas.forEach(r => { if (!trfEhSaida(r) && trfMesmoVeic(r.placaTxt, desce.placa)) r.keys.forEach(k => nfsProg.add(k)); });
+  const statusOp = (v, tipo) => { if (!v) return null;
+    const os = S.ops.filter(o => o.dataRef === D && o.tipoExecucao === tipo && trfMesmoVeic(o.placa, v.placa));
+    if (!os.length) return null;
+    return os.find(o => o.status === 'CONCLUIDA') ? 'CONCLUIDA' : os.sort((a,b) => tsMs(b.timestamp) - tsMs(a.timestamp))[0].status || 'PARCIAL'; };
+  return { D, dia, sobe, sobeL: sobe ? sobeRows(sobe) : [], desce, como, ab, doc, nfsProg, stS: statusOp(sobe,'SAIDA'), stD: statusOp(desce,'ENTRADA') };
+}
+async function trfTrocarDescida(placa, D){
+  const id = alinId(D);
+  S.trfCfg.descidas = Object.assign({}, S.trfCfg.descidas, { [id]: placa || '' }); render();
+  try { await fs.collection('config').doc('transferenciaSP').set({ descidas: { [id]: placa || '' } }, { merge: true }); }
+  catch(e) { console.warn('descida SP', e); alert('Não consegui salvar a escolha de quem desce (sem permissão no Firestore?).'); }
+}
+function trfStPill(s){ return s === 'CONCLUIDA' ? '<span class="pill p-ok">✔ conferido</span>' : s ? '<span class="pill p-warn">conferência pendente</span>' : '<span class="pill p-gray">não conferido</span>'; }
+
 /* ---------- ABA ---------- */
 function viewTrf(){
-  const L = trfLista();
-  const sel = L.length ? trfSel(L) : null;
-  let h = '<div class="toolbar">'+
-    L.slice(0,10).map(t => '<button class="fbtn'+(t.id===sel.id?' on':'')+'" onclick="S.trfSel=\''+t.id+'\';render()" title="'+(t.aba?'Aba '+esc(t.aba)+' da planilha → chega '+esc(t.data):'Importação manual')+'">'+
-      esc(curto(t.data))+' · '+SEMANA[parseD(t.data).getDay()].slice(0,3)+(t.aba?' <span class="small muted">(aba '+esc(t.abas.map(curto).join('+'))+')</span>':(S.trfRemote[t.id]?' 📄':' 💾'))+'</button>').join('')+
-    '<a class="btn g" href="https://docs.google.com/spreadsheets/d/'+TRF_SHEET_ID+'/edit" target="_blank" rel="noopener" style="text-decoration:none">📊 Abrir planilha</a>'+
-    '<button class="btn g" onclick="trfAbrirImport()" title="Usar só se a aba do dia ainda não estiver na planilha">⬆ Importar xlsx manual</button>'+
-    (S.trfPlanErro?'<span class="pill p-bad" title="'+esc(S.trfPlanErro)+'">⚠ não consegui ler a planilha de transferências</span>':'')+
-    (S.trfOk===false?'<span class="pill p-warn" title="Sem permissão no Firestore para a coleção transferencias">importações manuais salvas só neste navegador</span>':'')+'</div>';
-  if (!L.length) return h + '<div class="empty">Nenhuma transferência encontrada.<br><span class="small">O painel lê as abas (dd/mm/aa) da planilha <b>TRANSFERÊNCIAS 2026</b>; a aba de um dia chega na Matriz no próximo dia útil.</span></div>';
-  const t = sel;
-  if (t.data !== S.ref && !S.trfSel) h += '<div class="msgpanel small"><span class="mchip" style="background:#fff4e5;color:#8a4b00">Nenhuma transferência chegando em <b>'+esc(S.ref)+'</b> — mostrando a chegada de '+esc(t.data)+'</span></div>';
-  // linhas da Programação que levam cada item (saídas a partir da data da transferência)
-  const all = []; diasOk().forEach(d => { if (cmpD(d, t.data) >= 0) S.days[d].rows.forEach(r => all.push(r)); });
+  const D = S.trfDia || S.ref;
+  // dias para navegar: dias úteis em volta do dia de referência
+  const dias = []; let d = S.ref; for (let i = 0; i < 6; i++) { d = addD(d, -1); while ([0,6].includes(parseD(d).getDay())) d = addD(d, -1); dias.unshift(d); }
+  dias.push(S.ref); const prox = proxDiaUtil(S.ref); dias.push(prox);
+  let h = '<div class="toolbar">'+dias.map(x => { const ab = trfAbaDe(x);
+      return '<button class="fbtn'+(x===D?' on':'')+'" onclick="S.trfDia=\''+x+'\';render()" title="'+(ab?'Desce a aba '+esc(ab.aba)+' da planilha':'Sem aba de saída de SP nos 4 dias anteriores')+'">'+esc(curto(x))+' · '+SEMANA[parseD(x).getDay()].slice(0,3)+(x===S.ref?' (hoje)':'')+'</button>'; }).join('')+
+    '<a class="btn g" href="https://docs.google.com/spreadsheets/d/'+TRF_SHEET_ID+'/edit" target="_blank" rel="noopener" style="text-decoration:none">📊 Planilha de transferências</a>'+
+    (S.trfPlanErro?'<span class="pill p-bad" title="'+esc(S.trfPlanErro)+'">⚠ não consegui ler a planilha de transferências</span>':'')+'</div>';
+  const X = trfDoDia(D), t = X.doc;
+  const diaOk = X.dia && X.dia.status === 'ok';
+  const opts = S.trfCfg.veiculos.map(v => '<option value="'+esc(v.placa)+'"'+(X.desce && trfMesmoVeic(v.placa, X.desce.placa)?' selected':'')+'>'+esc(v.placa)+' · '+esc(v.motorista||'')+'</option>').join('');
+  const sS = somar(X.sobeL);
+  // ---- quadro SOBE / DESCE
+  h += '<div class="trf-quadro"><div class="trf-tit">🚛 Transferência SP ⇄ Itajaí — '+esc(D)+' · '+SEMANA[parseD(D).getDay()]+'</div>';
+  h += '<div class="trf-lado sobe"><div class="trf-dir">⬆ SOBE<small>SC × SP · Itajaí → SP</small></div><div class="trf-corpo">'+
+    (X.sobe ? trfPlacaHtml(X.sobe.placa)+' <b>'+esc(X.sobe.motorista||'')+'</b> '+trfStPill(X.stS)+
+      '<div class="small">Carrega aqui: <b>'+X.sobeL.length+'</b> linha(s) de saída · <b>'+fmtN(sS.vol)+'</b> vol · <b>'+fmtN(sS.peso)+'</b> kg (Programação)</div>'
+    : '<div class="small muted">'+(diaOk ? 'Nenhum veículo da transferência com SAÍDA na Programação de '+esc(D)+'.' : 'Aba '+esc(D)+' da Programação não carregada/encontrada.')+'</div>')+'</div></div>';
+  let det;
+  if (S.trfPlanErro && !t) det = '⚠ Não consegui ler a transferência: '+esc(S.trfPlanErro);
+  else if (!t) det = 'Nenhuma aba de saída de SP na planilha TRANSFERÊNCIAS nos 4 dias anteriores.';
+  else { const T = t.tot || {}; det = 'Saiu de SP <b>'+esc(curto(X.ab ? X.ab.aba : t.data))+'</b>'+(X.ab && X.ab.dias > 1 && proxDiaUtil(X.ab.aba) !== D ? ' <span class="pill p-warn" title="Não há aba do dia útil anterior">há '+X.ab.dias+' dias</span>' : '')+': <b>'+(T.qt||(t.itens||[]).length)+'</b> NFs · <b>'+fmtN(T.vol)+'</b> vol · <b>'+fmtN(T.peso)+'</b> kg · R$ '+fmtN(T.valor); }
+  h += '<div class="trf-lado desce"><div class="trf-dir">⬇ DESCE<small>SP × SC · SP → Itajaí</small></div><div class="trf-corpo">'+
+    (X.desce ? trfPlacaHtml(X.desce.placa)+' <b>'+esc(X.desce.motorista||'')+'</b> '+trfStPill(X.stD)+(X.como?' <span class="small muted">('+esc(X.como)+')</span>':'') : '<b>Veículo não definido</b>')+
+    '<div class="small">'+det+'</div>'+
+    '<div class="small" style="margin-top:6px">Quem desce? <select class="i" style="display:inline-block;width:auto;padding:3px 6px" onchange="trfTrocarDescida(this.value,\''+D+'\')"><option value="">— automático —</option>'+opts+'</select></div></div></div>';
+  if (t && (t.info||[]).length) h += '<div class="small" style="margin-top:8px">'+t.info.map(x => '<span class="mchip" style="background:#f3f5f9;color:var(--ink)">'+esc(x.k)+': <b>'+esc(x.v)+'</b></span>').join(' ')+'</div>';
+  h += '</div>';
+
+  // ---- tabela SOBE (Programação do dia)
+  h += '<h3 class="trf-h">⬆ Sobe — SC × SP <span class="small muted">· saídas do veículo da transferência na Programação de '+esc(D)+'</span></h3>';
+  if (!X.sobeL.length) h += '<div class="empty small">Sem saídas do veículo da transferência na Programação deste dia.</div>';
+  else {
+    h += '<div class="tbl-wrap"><table><thead><tr><th>NF</th><th>Operação</th><th>Destinatário</th><th>Cidade</th><th>Vol</th><th>Peso</th><th>Prog.</th><th>Finalizou</th><th>Status</th></tr></thead><tbody>';
+    X.sobeL.forEach(r => { h += '<tr>'+nfTd(r)+'<td class="small">'+esc(cut(r.op,40))+'</td><td class="small">'+esc(cut(r.dest,30))+'</td><td class="small">'+esc(r.cidade)+'</td><td class="n">'+esc(r.vol)+'</td><td class="n">'+esc(r.peso)+'</td><td>'+esc(r.horaProg||'')+'</td><td>'+esc(r.finalizou||'')+'</td><td>'+stPill(r)+'</td></tr>'; });
+    h += '</tbody></table></div>';
+  }
+
+  // ---- tabela DESCE (planilha TRANSFERÊNCIAS)
+  h += '<h3 class="trf-h">⬇ Desce — SP × SC <span class="small muted">· '+(t && X.ab ? 'aba '+esc(X.ab.aba)+' da planilha TRANSFERÊNCIAS 2026' : t ? 'importação manual' : 'sem aba')+'</span></h3>';
+  if (!t || !(t.itens||[]).length) return h + '<div class="empty small">Nenhuma NF descendo para '+esc(D)+'.</div>';
+  // linhas da Programação que levam cada item (saídas a partir do dia D)
+  const all = []; diasOk().forEach(x => { if (cmpD(x, D) >= 0) S.days[x].rows.forEach(r => all.push(r)); });
   const idx = {};
   all.forEach(r => r.keys.concat(mdKeys(r.md).map(k => 'MD'+k)).forEach(k => (idx[k] = idx[k] || []).push(r)));
   const linhasDe = it => { const m = new Map();
     nfKeys(it.nf).forEach(k => (idx[k]||[]).forEach(r => { if (trfCombina(it, r, k)) m.set(r.id, r); }));
     mdKeys(it.md).forEach(k => (idx['MD'+k]||[]).forEach(r => m.set(r.id, r)));
     return [...m.values()]; };
-  const itens = (t.itens||[]).map(it => { const ls = linhasDe(it); const sai = ls.filter(isSaida).sort((a,b) => cmpD(a.dia,b.dia) || a.i-b.i); return { it, ls, sai, onde: trfOnde(it, t, ls) }; });
+  const tD = Object.assign({}, t, { data: D, dataTs: startOfDay(D) });
+  const itens = t.itens.map(it => { const ls = linhasDe(it); const sai = ls.filter(isSaida).sort((a,b) => cmpD(a.dia,b.dia) || a.i-b.i);
+    const toks = nfKeys(it.nf); return { it, ls, sai, onde: trfOnde(it, tD, ls), naProg: toks.length && toks.every(k => X.nfsProg.has(k)) }; });
   const n = itens.length, c = k => itens.filter(x => x.onde.c === k).length, semProg = itens.filter(x => !x.sai.length).length;
-  const T = t.tot || {};
   h += '<div class="kpis">'+
-    kpi('b','Chega '+curto(t.data)+(t.aba?' · aba '+t.abas.map(curto).join('+'):''), n+' NFs', fmtN(T.vol)+' vol · '+fmtN(T.peso)+' kg · R$ '+fmtN(T.valor), null, 'trf')+
-    kpi('','Em trânsito SP → Matriz', c('tr'), 'sem leitura no inventário/descarga', null, 'trf')+
+    kpi('','Em trânsito SP → Itajaí', c('tr'), 'sem leitura no inventário/descarga', null, 'trf')+
     kpi('g','Chegaram no armazém', c('ok'), 'lidas no inventário ou descarga conferida', n ? Math.round(c('ok')*100/n) : 0, 'trf')+
     kpi('o','Já saíram', c('dn'), 'saída executada na Programação', n ? Math.round(c('dn')*100/n) : 0, 'trf')+
-    kpi(semProg?'r':'g','Sem programação de saída', semProg, 'NF/MD não achada na Programação desde '+curto(t.data), null, 'trf')+'</div>';
-  if ((t.info||[]).length) h += '<div class="msgpanel small">'+t.info.map(x => '<span class="mchip" style="background:#f3f5f9;color:var(--ink)">'+esc(x.k)+': <b>'+esc(x.v)+'</b></span>').join('')+'</div>';
+    kpi(semProg?'r':'g','Sem programação de saída', semProg, 'NF/MD não achada na Programação desde '+curto(D), null, 'trf')+'</div>';
   const grupos = []; const gi = {};
   itens.forEach(x => { const k = x.it.serv || '(sem serviço)'; if (!gi[k]) { gi[k] = { k, l: [] }; grupos.push(gi[k]); } gi[k].l.push(x); });
   h += '<div class="tbl-wrap"><table><thead><tr><th>NF</th><th>MD</th><th>Remetente</th><th>Destinatário</th><th>Cidade</th><th>Vol</th><th>Peso</th><th>Valor R$</th><th>Programada para</th><th>Onde está</th></tr></thead><tbody>';
@@ -1299,20 +1396,15 @@ function viewTrf(){
     const s = g.l.reduce((a,x) => ({ v:a.v+x.it.vol, p:a.p+x.it.peso }), { v:0, p:0 });
     h += '<tr class="grp"><td colspan="10">'+esc(g.k)+' <span class="muted small" style="font-family:Inter;font-weight:500">· '+g.l.length+' NFs · '+fmtN(s.v)+' vol · '+fmtN(s.p,1)+' kg</span></td></tr>';
     g.l.forEach(x => { const it = x.it, k0 = (nfKeys(it.nf)[0] || '');
-      h += '<tr><td class="nf" onclick="abrirCarga(\''+esc(k0)+'\')">'+esc(it.nf)+'</td><td>'+esc(it.md)+'</td><td class="small">'+esc(cut(it.rem,34))+'</td><td class="small">'+esc(cut(it.dest,30))+'</td><td class="small">'+esc(it.cidade)+'</td>'+
+      h += '<tr><td class="nf" onclick="abrirCarga(\''+esc(k0)+'\')">'+esc(it.nf || '—')+(x.naProg?' <span class="pill p-gray" title="Já está como entrada do veículo que desce na Programação">na prog.</span>':'')+'</td><td>'+esc(it.md)+'</td><td class="small">'+esc(cut(it.rem,34))+'</td><td class="small">'+esc(cut(it.dest,30))+'</td><td class="small">'+esc(it.cidade)+'</td>'+
         '<td class="n">'+fmtN(it.vol)+'</td><td class="n">'+fmtN(it.peso,2)+'</td><td class="n">'+fmtN(it.valor,2)+'</td>'+
         '<td>'+(x.sai.length ? chipDest(x.sai, S.ref) : '<span class="chip warn">⚠ sem programação</span>')+'</td><td><span class="loc '+x.onde.c+'">'+esc(x.onde.t)+'</span></td></tr>'; });
   });
   h += '</tbody></table></div>';
-  if (t.fonte === 'planilha') h += '<div class="muted small" style="margin-top:8px">Transferência de descida (SP x SC) lida da aba <b>'+esc(t.aba)+'</b> da planilha TRANSFERÊNCIAS 2026 — chega na Matriz em <b>'+esc(t.data)+' ('+SEMANA[parseD(t.data).getDay()]+')</b>, próximo dia útil após a aba.'+
-    (S.trfPlanEm?' Lida às '+hhmm(S.trfPlanEm)+'.':'')+(t.repetidas?' '+t.repetidas+' linha(s) repetida(s) ignorada(s).':'')+
-    ' A NF/MD é cruzada com as saídas da Programação a partir de '+esc(t.data)+', com o Inventário e com as descargas da Conferência Geral; essas cargas aparecem como "A caminho" no Alinhamento.</div>';
-  else h += '<div class="muted small" style="margin-top:8px">Importada '+(t.importadoPor?'por '+esc(t.importadoPor)+' ':'')+(t.importadoEm?'em '+esc(fmtD(new Date(tsMs(t.importadoEm))))+' '+hhmm(new Date(tsMs(t.importadoEm))):'')+(t.arquivo?' · arquivo '+esc(t.arquivo):'')+(t.repetidas?' · '+t.repetidas+' linha(s) repetida(s) ignorada(s)':'')+
-    ' · <a href="#" onclick="trfExcluir(\''+t.id+'\');return false">excluir esta importação</a>. A NF/MD é cruzada com as saídas da Programação a partir de '+esc(t.data)+', com o Inventário e com as descargas da Conferência Geral; essas cargas aparecem como "A caminho" no Alinhamento.</div>';
+  h += '<div class="muted small" style="margin-top:8px">Mesmas premissas do Conferente: sobe = veículo da transferência com SAÍDA na Programação do dia; desce = escolha manual › placa do cabeçalho da aba › o outro veículo; '+
+    'NFs que descem = aba mais recente da planilha TRANSFERÊNCIAS entre os 4 dias anteriores. A escolha de quem desce é compartilhada com o Conferente.'+(S.trfPlanEm?' Planilha lida às '+hhmm(S.trfPlanEm)+'.':'')+'</div>';
   return h;
 }
-// padrão: a transferência que CHEGA no dia de referência; senão a última chegada antes dele
-function trfSel(L){ L = L || trfLista(); return L.find(t => t.id === S.trfSel) || L.find(t => t.dataTs <= startOfDay(S.ref)) || L[L.length-1]; }
 
 /* ---------- IMPORTAÇÃO ---------- */
 let _fflateP;
@@ -1385,7 +1477,7 @@ async function trfSalvar(){
     console.warn('salvar transferência', e); S.trfOk = false;
     S.trfLocal[id] = Object.assign({ id }, doc, { importadoEm: Date.now(), importadoMs: Date.now() }); lsSet(TRF_LS, S.trfLocal);
   }
-  S.trfSel = id; S.trfImp = null; fecharModal(); trfIndexar();
+  S.trfDia = null; S.trfImp = null; fecharModal(); trfIndexar();
   if (S.tab !== 'trf') goTab('trf'); else render();
   subscribeTrf();
 }
@@ -1565,7 +1657,7 @@ function goTab(t, f){ S.tab = t; if (f) S.filtro[t] = f; S.filtroVeic = null; S.
 function setF(t, f){ S.filtro[t] = f; render(); }
 function filtroVeic(placa, dia){ S.filtroVeic = { placa, dia }; S.filtro.col = 'todas'; S.tab = 'col';
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === 'col')); render(); }
-function mudarDia(n){ S.ref = n === 0 ? fmtD(new Date()) : addD(S.ref, n); S.filtroVeic = null; S.trfSel = null; render(); loadAll(false); }
+function mudarDia(n){ S.ref = n === 0 ? fmtD(new Date()) : addD(S.ref, n); S.filtroVeic = null; S.trfDia = null; render(); loadAll(false); }
 
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => goTab(b.dataset.t));
 $('#d-prev').onclick = () => mudarDia(-1);
