@@ -204,7 +204,7 @@ input.i,textarea.i,select.i{width:100%;padding:9px 10px;border:1px solid var(--l
 /* ============================================================
    CONFIGURAÇÃO
    ============================================================ */
-const APP_VERSION = '2026.11.18-1';
+const APP_VERSION = '2026.12.01-1';
 
 // Conferência Geral (Firestore + Auth) — mesmo projeto do conferente.html
 const FB_CONF = {
@@ -224,6 +224,10 @@ const FB_INV = {
 };
 // Planilha de Programação usada se nada estiver configurado
 const SHEET_ID_PADRAO = '1R94r4llhbqlzYVGK8YqsyEIJn9bAkBsn6V3NCBl7MDM';
+// Planilha "TRANSFERÊNCIAS 2026" — transferência de descida (SP x SC), 1 aba por dia (dd/mm/aa)
+// A aba do dia X chega na Matriz no próximo dia útil (seg–sex): aba 27/11 (sex) → chega 30/11 (seg)
+const TRF_SHEET_ID = '14ipcQRxkqDgnencSVmk9wlQtwt5zEZpPkuHNlmcn-Zw';
+const TRF_DIAS = 25;        // abas lidas para trás a partir do dia de referência
 
 const CFG_KEY = 'painelSituacional_cfg_v1';
 const CFG_DEF = {
@@ -384,8 +388,8 @@ function sigOf(table){
   return JSON.stringify((table.rows||[]).slice(0,25).map(r => (r.c||[]).slice(0,3).map(c => c && c.v)));
 }
 // Lista de abas (nome -> gid) a partir da página pública htmlview
-async function loadTabList(){
-  const t = await (await fetch('https://docs.google.com/spreadsheets/d/'+S.sheetId+'/htmlview?_t='+Date.now(), {cache:'no-store'})).text();
+async function loadTabList(sheetId){
+  const t = await (await fetch('https://docs.google.com/spreadsheets/d/'+(sheetId||S.sheetId)+'/htmlview?_t='+Date.now(), {cache:'no-store'})).text();
   const map = {}; const re = /name:\s*"((?:[^"\\]|\\.)*)"[^}]*?gid:\s*"(\d+)"/g; let m;
   while ((m = re.exec(t))) {
     const name = m[1].replace(/\\\//g,'/').replace(/\\x([0-9a-f]{2})/gi, (_,x) => String.fromCharCode(parseInt(x,16))).trim();
@@ -523,6 +527,8 @@ async function loadAll(full){
     let feitos = 0;
     await pLimit(precisa, 6, async d => { await loadDay(d); feitos++; showLoading('Lendo a Programação… '+feitos+'/'+precisa.length); });
     S.lastLoad = new Date();
+    showLoading('Lendo a planilha de Transferências…');
+    try { await trfCarregarPlanilha(full); } catch(e) { console.warn('planilha transferências', e); S.trfPlanErro = e.message || String(e); }
   } finally { S.loading = false; hideLoading(); }
   subscribeOps();
   subscribeTrf();
@@ -948,7 +954,7 @@ function localizar(r, D1){
   if (ent) return { c: outra.length ? 'wa' : 'ok', t:'No armazém · descarga conferida '+(tsMs(ent.timestamp)?hhmm(new Date(tsMs(ent.timestamp))):'')+' ('+ent.placa+')'+aviso };
   // 3b) vindo na transferência da filial SP (importada do e-mail)
   const trf = trfDaLinha(r, addD(D1, -6), D1)[0];
-  if (trf) return { c:'tr', t:'Vindo na transferência SP '+curto(trf.t.data)+(trf.it.md?' · MD '+trf.it.md:'')+(trf.it.vol?' · '+fmtN(trf.it.vol)+' vol':'')+aviso };
+  if (trf) return { c:'tr', t:'Vindo na transferência SP · chega '+curto(trf.t.data)+(trf.t.aba?' (aba '+curto(trf.t.aba)+')':'')+(trf.it.md?' · MD '+trf.it.md:'')+(trf.it.vol?' · '+fmtN(trf.it.vol)+' vol':'')+aviso };
   // 4) coleta
   const col = rel.filter(x => isColeta(x) && cmpD(x.dia, D1) <= 0).sort((a,b) => cmpD(b.dia,a.dia))[0];
   if (col) {
@@ -1137,7 +1143,7 @@ function abrirCarga(key){
   S.inv.forEach(i => { if (nfKeys(i.nf).some(k => ks.has(k))) evs.push({ t:Number(i.ts), cls:'inv', html:'<b>🔍 Inventário · '+fmtD(new Date(Number(i.ts)))+' '+hhmm(new Date(Number(i.ts)))+'</b><div>'+esc(i.cliente||'')+' · end. '+esc(i.end||'—')+' · '+esc(i.vol||'')+' vol · '+esc(i.operador||'')+(i.obs?' · '+esc(i.obs):'')+'</div>' }); });
   const vtrf = new Set();
   [...ks].forEach(k => ((S.trfIdx||{})[k] || []).forEach(e => { const sig = e.t.id+'#'+e.it.lin; if (vtrf.has(sig) || (base && !trfCombina(e.it, base, k))) return; vtrf.add(sig);
-    evs.push({ t: e.t.dataTs + 72000000, cls:'col', html:'<b>🚛 Transferência Filial SP → Matriz · '+esc(e.t.data)+'</b><div>NF '+esc(e.it.nf)+' · MD '+esc(e.it.md)+' · '+esc(e.it.rem)+' → '+esc(e.it.dest)+' · '+esc(e.it.cidade)+' · '+esc(e.it.vol)+' vol · '+esc(e.it.serv)+'</div>' }); }));
+    evs.push({ t: e.t.dataTs + 72000000, cls:'col', html:'<b>🚛 Transferência Filial SP → Matriz · chega '+esc(e.t.data)+(e.t.aba?' (aba '+esc(e.t.aba)+')':'')+'</b><div>NF '+esc(e.it.nf)+' · MD '+esc(e.it.md)+' · '+esc(e.it.rem)+' → '+esc(e.it.dest)+' · '+esc(e.it.cidade)+' · '+esc(e.it.vol)+' vol · '+esc(e.it.serv)+'</div>' }); }));
   evs.sort((a,b) => a.t - b.t);
   modal('<button class="close" onclick="fecharModal()">✕</button><h2>Trajetória · NF '+esc(base ? nfLabel(base) : key)+'</h2>'+
     '<div class="muted small" style="margin-bottom:12px">Linhas da Programação com a mesma NF/DI ('+diasOk().length+' abas lidas), conferências e leituras do inventário (últimos 4 dias).</div>'+
@@ -1152,9 +1158,52 @@ function fecharModal(){ $('#modal-root').innerHTML = ''; }
    ============================================================ */
 const TRF_LS = 'ps_trf_local_v1';
 S.trfRemote = {}; S.trfLocal = lsGet(TRF_LS) || {}; S.trfOk = null; S.trfUnsub = null; S.trfKey = '';
+S.trfPlan = {}; S.trfPlanCache = {}; S.trfPlanErro = ''; S.trfPlanEm = null;
 function trfLista(){
-  const m = Object.assign({}, S.trfLocal, S.trfRemote);
+  // a planilha Google é a fonte principal; importações manuais (xlsx) só valem para dias que a planilha não tem
+  const m = Object.assign({}, S.trfLocal, S.trfRemote, S.trfPlan);
   return Object.values(m).sort((a,b) => b.dataTs - a.dataTs);
+}
+// próximo dia útil (seg–sex) depois de "s" (dd/mm/aaaa)
+function proxDiaUtil(s){ const d = parseD(s); do { d.setDate(d.getDate()+1); } while (d.getDay() === 0 || d.getDay() === 6); return fmtD(d); }
+
+/* ---------- leitura automática da planilha "TRANSFERÊNCIAS 2026" ----------
+   Cada aba (dd/mm/aa) = transferência de descida SP x SC carregada naquele dia.
+   A data usada no painel é a de CHEGADA = próximo dia útil da aba. */
+async function trfCarregarPlanilha(full){
+  const tabs = await loadTabList(TRF_SHEET_ID);       // { 'dd/mm/aaaa': gid }
+  if (!Object.keys(tabs).length) throw new Error('nenhuma aba com data encontrada (a planilha está compartilhada por link?)');
+  const lim = startOfDay(S.ref) - TRF_DIAS*86400000, recente = startOfDay(fmtD(new Date())) - 4*86400000;
+  const abas = Object.keys(tabs).filter(a => startOfDay(a) >= lim);
+  // abas antigas não mudam: só relê as dos últimos dias (ou tudo no "Atualizar" completo)
+  const precisa = abas.filter(a => full || !S.trfPlanCache[a] || S.trfPlanCache[a].gid !== tabs[a] || startOfDay(a) >= recente);
+  await pLimit(precisa, 4, async aba => {
+    const gid = tabs[aba];
+    try {
+      const r = await fetch('https://docs.google.com/spreadsheets/d/'+TRF_SHEET_ID+'/export?format=csv&gid='+gid+'&_t='+Date.now(), {cache:'no-store'});
+      if (!r.ok) throw new Error('HTTP '+r.status);
+      const M = parseCsv(await r.text()).map(l => l.map(x => String(x==null?'':x).trim()));
+      let R;
+      try { R = trfInterpretar(M); } catch(e) { R = { itens:[], info:[], tot:{qt:0,vol:0,peso:0,valor:0}, repetidas:0 }; }
+      S.trfPlanCache[aba] = { gid, R };
+    } catch(e) { console.warn('aba transferência '+aba, e); }
+  });
+  const P = {};
+  abas.forEach(aba => {
+    const c = S.trfPlanCache[aba]; if (!c || !c.R.itens.length) return;
+    const chegada = proxDiaUtil(aba), id = alinId(chegada);
+    const R = c.R, ant = P[id];
+    if (ant) {                                         // duas abas chegando no mesmo dia útil (ex.: sáb + sex) → junta
+      ant.itens = ant.itens.concat(R.itens.map(it => Object.assign({}, it, { lin: aba+'#'+it.lin })));
+      ant.abas.push(aba); ant.aba = ant.abas.join(' + ');
+      ['qt','vol','peso','valor'].forEach(k => ant.tot[k] = Math.round((ant.tot[k] + R.tot[k])*100)/100);
+      return;
+    }
+    P[id] = { id, data: chegada, dataTs: startOfDay(chegada), aba, abas:[aba], gid: c.gid, fonte:'planilha',
+      itens: R.itens.map(it => Object.assign({}, it, { lin: aba+'#'+it.lin })), info: R.info, tot: Object.assign({}, R.tot), repetidas: R.repetidas };
+  });
+  S.trfPlan = P; S.trfPlanErro = ''; S.trfPlanEm = new Date();
+  trfIndexar();
 }
 function subscribeTrf(){
   const desde = startOfDay(S.ref) - 25*86400000;
@@ -1214,11 +1263,17 @@ function trfOnde(it, t, linhas){
 /* ---------- ABA ---------- */
 function viewTrf(){
   const L = trfLista();
-  let h = '<div class="toolbar"><button class="btn o" onclick="trfAbrirImport()">⬆ Importar planilha da transferência</button>'+
-    L.slice(0,8).map(t => '<button class="fbtn'+(t.id===trfSel(L).id?' on':'')+'" onclick="S.trfSel=\''+t.id+'\';render()">'+esc(curto(t.data))+' · '+SEMANA[parseD(t.data).getDay()].slice(0,3)+(S.trfRemote[t.id]?'':' 💾')+'</button>').join('')+
-    (S.trfOk===false?'<span class="pill p-warn" title="Sem permissão no Firestore para a coleção transferencias">salvas só neste navegador</span>':'')+'</div>';
-  if (!L.length) return h + '<div class="empty">Nenhuma transferência importada ainda.<br><span class="small">Baixe a planilha do e-mail <b>"Transferência Filial - Matriz"</b> e clique em <b>Importar</b>.</span></div>';
-  const t = trfSel(L);
+  const sel = L.length ? trfSel(L) : null;
+  let h = '<div class="toolbar">'+
+    L.slice(0,10).map(t => '<button class="fbtn'+(t.id===sel.id?' on':'')+'" onclick="S.trfSel=\''+t.id+'\';render()" title="'+(t.aba?'Aba '+esc(t.aba)+' da planilha → chega '+esc(t.data):'Importação manual')+'">'+
+      esc(curto(t.data))+' · '+SEMANA[parseD(t.data).getDay()].slice(0,3)+(t.aba?' <span class="small muted">(aba '+esc(t.abas.map(curto).join('+'))+')</span>':(S.trfRemote[t.id]?' 📄':' 💾'))+'</button>').join('')+
+    '<a class="btn g" href="https://docs.google.com/spreadsheets/d/'+TRF_SHEET_ID+'/edit" target="_blank" rel="noopener" style="text-decoration:none">📊 Abrir planilha</a>'+
+    '<button class="btn g" onclick="trfAbrirImport()" title="Usar só se a aba do dia ainda não estiver na planilha">⬆ Importar xlsx manual</button>'+
+    (S.trfPlanErro?'<span class="pill p-bad" title="'+esc(S.trfPlanErro)+'">⚠ não consegui ler a planilha de transferências</span>':'')+
+    (S.trfOk===false?'<span class="pill p-warn" title="Sem permissão no Firestore para a coleção transferencias">importações manuais salvas só neste navegador</span>':'')+'</div>';
+  if (!L.length) return h + '<div class="empty">Nenhuma transferência encontrada.<br><span class="small">O painel lê as abas (dd/mm/aa) da planilha <b>TRANSFERÊNCIAS 2026</b>; a aba de um dia chega na Matriz no próximo dia útil.</span></div>';
+  const t = sel;
+  if (t.data !== S.ref && !S.trfSel) h += '<div class="msgpanel small"><span class="mchip" style="background:#fff4e5;color:#8a4b00">Nenhuma transferência chegando em <b>'+esc(S.ref)+'</b> — mostrando a chegada de '+esc(t.data)+'</span></div>';
   // linhas da Programação que levam cada item (saídas a partir da data da transferência)
   const all = []; diasOk().forEach(d => { if (cmpD(d, t.data) >= 0) S.days[d].rows.forEach(r => all.push(r)); });
   const idx = {};
@@ -1231,7 +1286,7 @@ function viewTrf(){
   const n = itens.length, c = k => itens.filter(x => x.onde.c === k).length, semProg = itens.filter(x => !x.sai.length).length;
   const T = t.tot || {};
   h += '<div class="kpis">'+
-    kpi('b','Transferência '+curto(t.data), n+' NFs', fmtN(T.vol)+' vol · '+fmtN(T.peso)+' kg · R$ '+fmtN(T.valor), null, 'trf')+
+    kpi('b','Chega '+curto(t.data)+(t.aba?' · aba '+t.abas.map(curto).join('+'):''), n+' NFs', fmtN(T.vol)+' vol · '+fmtN(T.peso)+' kg · R$ '+fmtN(T.valor), null, 'trf')+
     kpi('','Em trânsito SP → Matriz', c('tr'), 'sem leitura no inventário/descarga', null, 'trf')+
     kpi('g','Chegaram no armazém', c('ok'), 'lidas no inventário ou descarga conferida', n ? Math.round(c('ok')*100/n) : 0, 'trf')+
     kpi('o','Já saíram', c('dn'), 'saída executada na Programação', n ? Math.round(c('dn')*100/n) : 0, 'trf')+
@@ -1249,11 +1304,15 @@ function viewTrf(){
         '<td>'+(x.sai.length ? chipDest(x.sai, S.ref) : '<span class="chip warn">⚠ sem programação</span>')+'</td><td><span class="loc '+x.onde.c+'">'+esc(x.onde.t)+'</span></td></tr>'; });
   });
   h += '</tbody></table></div>';
-  h += '<div class="muted small" style="margin-top:8px">Importada '+(t.importadoPor?'por '+esc(t.importadoPor)+' ':'')+(t.importadoEm?'em '+esc(fmtD(new Date(tsMs(t.importadoEm))))+' '+hhmm(new Date(tsMs(t.importadoEm))):'')+(t.arquivo?' · arquivo '+esc(t.arquivo):'')+(t.repetidas?' · '+t.repetidas+' linha(s) repetida(s) ignorada(s)':'')+
+  if (t.fonte === 'planilha') h += '<div class="muted small" style="margin-top:8px">Transferência de descida (SP x SC) lida da aba <b>'+esc(t.aba)+'</b> da planilha TRANSFERÊNCIAS 2026 — chega na Matriz em <b>'+esc(t.data)+' ('+SEMANA[parseD(t.data).getDay()]+')</b>, próximo dia útil após a aba.'+
+    (S.trfPlanEm?' Lida às '+hhmm(S.trfPlanEm)+'.':'')+(t.repetidas?' '+t.repetidas+' linha(s) repetida(s) ignorada(s).':'')+
+    ' A NF/MD é cruzada com as saídas da Programação a partir de '+esc(t.data)+', com o Inventário e com as descargas da Conferência Geral; essas cargas aparecem como "A caminho" no Alinhamento.</div>';
+  else h += '<div class="muted small" style="margin-top:8px">Importada '+(t.importadoPor?'por '+esc(t.importadoPor)+' ':'')+(t.importadoEm?'em '+esc(fmtD(new Date(tsMs(t.importadoEm))))+' '+hhmm(new Date(tsMs(t.importadoEm))):'')+(t.arquivo?' · arquivo '+esc(t.arquivo):'')+(t.repetidas?' · '+t.repetidas+' linha(s) repetida(s) ignorada(s)':'')+
     ' · <a href="#" onclick="trfExcluir(\''+t.id+'\');return false">excluir esta importação</a>. A NF/MD é cruzada com as saídas da Programação a partir de '+esc(t.data)+', com o Inventário e com as descargas da Conferência Geral; essas cargas aparecem como "A caminho" no Alinhamento.</div>';
   return h;
 }
-function trfSel(L){ L = L || trfLista(); return L.find(t => t.id === S.trfSel) || L.find(t => t.dataTs <= startOfDay(S.ref) + 86400000) || L[0]; }
+// padrão: a transferência que CHEGA no dia de referência; senão a última chegada antes dele
+function trfSel(L){ L = L || trfLista(); return L.find(t => t.id === S.trfSel) || L.find(t => t.dataTs <= startOfDay(S.ref)) || L[L.length-1]; }
 
 /* ---------- IMPORTAÇÃO ---------- */
 let _fflateP;
@@ -1458,11 +1517,14 @@ function trfInterpretar(M){
   for (let i = hi+1; i < M.length; i++) {
     const L = M[i] || [];
     const nf = String(g(L,'nf')).trim(), md = String(g(L,'md')).trim();
-    if (!nf && !md) { if (L.some(x => x !== '' && x != null)) ignoradas++; if (++vaz > 50) break; continue; }
+    if (!nf && !md) {
+      if (L.some(x => /\bsc\s*x\s*sp\b|subida/i.test(String(x||'')))) break;   // começou o bloco de subida (SC x SP): só interessa a descida
+      if (L.some(x => x !== '' && x != null)) ignoradas++; if (++vaz > 50) break; continue; }
     vaz = 0;
     if (trfNorm(nf) === 'nf' && /md/i.test(md)) continue;                 // cabeçalho repetido
     const num = k => { const v = g(L,k); if (typeof v === 'number') return v; const s = String(v).replace(/[^\d.,-]/g,''); return s ? parseFloat(s.includes(',') ? s.replace(/\./g,'').replace(',','.') : s) || 0 : 0; };
     const it = { nf, md, rem: String(g(L,'rem')).trim(), dest: String(g(L,'dest')).trim(), cidade: String(g(L,'cidade')).trim(), vol: num('vol'), peso: Math.round(num('peso')*100)/100, valor: Math.round(num('valor')*100)/100, serv: String(g(L,'serv')).trim(), lin: i+1 };
+    if (/\bsc\s*x\s*sp\b/i.test(it.serv)) continue;                       // item de subida
     const sig = trfNorm(nf)+'|'+trfNorm(md);
     if (vistos.has(sig)) { repetidas++; continue; }
     vistos.add(sig); itens.push(it);
@@ -1503,7 +1565,7 @@ function goTab(t, f){ S.tab = t; if (f) S.filtro[t] = f; S.filtroVeic = null; S.
 function setF(t, f){ S.filtro[t] = f; render(); }
 function filtroVeic(placa, dia){ S.filtroVeic = { placa, dia }; S.filtro.col = 'todas'; S.tab = 'col';
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === 'col')); render(); }
-function mudarDia(n){ S.ref = n === 0 ? fmtD(new Date()) : addD(S.ref, n); S.filtroVeic = null; render(); loadAll(false); }
+function mudarDia(n){ S.ref = n === 0 ? fmtD(new Date()) : addD(S.ref, n); S.filtroVeic = null; S.trfSel = null; render(); loadAll(false); }
 
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => goTab(b.dataset.t));
 $('#d-prev').onclick = () => mudarDia(-1);
