@@ -224,7 +224,7 @@ input.i,textarea.i,select.i{width:100%;padding:9px 10px;border:1px solid var(--l
 /* ============================================================
    CONFIGURAÇÃO
    ============================================================ */
-const APP_VERSION = '2026.12.04-1';
+const APP_VERSION = '2026.12.04-2';
 
 // Conferência Geral (Firestore + Auth) — mesmo projeto do conferente.html
 const FB_CONF = {
@@ -1845,6 +1845,11 @@ function viewVol(){
     col: todos.map(o => volV(o.x,'col')), sai: todos.map(o => volV(o.x,'sai')), fut: todos.map(o => cmpD(o.d, hoje) >= 0),
     mCol: st.col.media, mSai: st.sai.media, metaCol: usaMeta ? meta.col : 0, metaSai: usaMeta ? meta.sai : 0, met: VOL_MET[met] };
   h += '<div class="vcardx"><div class="sec-title" style="margin:0 0 6px"><h2>'+VOL_MET[met]+' por dia — só o que passa pela matriz</h2><span class="hint">'+(base==='e'?'executado (coluna K ou status OK)':'programado')+' · tracejado = parâmetro (média dos dias fechados) · barras claras = dias programados (hoje em diante) · clique numa barra para abrir o dia</span></div><div style="height:320px"><canvas id="vol-chart"></canvas></div></div>';
+  // gráfico de veículos (não muda com "Medir")
+  S.vol.ch2 = { labels: S.vol.ch.labels, dias: S.vol.ch.dias, fut: S.vol.ch.fut,
+    car: todos.map(o => volV(o.x,'vcar')), des: todos.map(o => volV(o.x,'vdes')), tot: todos.map(o => volV(o.x,'vtot')),
+    mCar: st.vcar && st.vcar.media, mDes: st.vdes && st.vdes.media };
+  h += '<div class="vcardx"><div class="sec-title" style="margin:0 0 6px"><h2>Veículos por dia — só o que passa pela matriz</h2><span class="hint">'+(base==='e'?'executado (veículo com linha feita)':'programado')+' · não muda com "Medir" · tracejado = parâmetro (média dos dias fechados) · barras claras = dias programados · clique numa barra para abrir o dia</span></div><div style="height:280px"><canvas id="vol-chart-veic"></canvas></div></div>';
 
   // parâmetros
   const pl = (g, l) => { const s = st[g]; if (!s) return '';
@@ -1877,8 +1882,24 @@ function viewVol(){
   return h;
 }
 
-let _volChart = null;
-function volDraw(){
+let _volChart = null, _volChart2 = null;
+function volDraw(){ volDraw1(); volDraw2(); }
+function volDraw2(){
+  const el = document.getElementById('vol-chart-veic'), C = S.vol.ch2;
+  if (_volChart2) { _volChart2.destroy(); _volChart2 = null; }
+  if (!el || !C || !window.Chart) return;
+  const lin = (label, v, cor) => ({ type:'line', label, data: C.labels.map(() => v), borderColor: cor, borderDash: [6,4], borderWidth: 1.6, pointRadius: 0, fill: false, order: 0 });
+  _volChart2 = new Chart(el, { type:'bar', data:{ labels:C.labels, datasets:[
+      { label:'Descarregaram (coletas)', data:C.des, backgroundColor:C.fut.map(f => f ? 'rgba(26,58,110,.35)' : '#1A3A6E'), borderRadius:3, order:2 },
+      { label:'Carregaram (entregas / embarques)', data:C.car, backgroundColor:C.fut.map(f => f ? 'rgba(232,97,26,.35)' : '#E8611A'), borderRadius:3, order:2 },
+      lin('Parâmetro descarregaram', C.mDes, '#1A3A6E'), lin('Parâmetro carregaram', C.mCar, '#E8611A') ] },
+    options:{ animation:false, maintainAspectRatio:false, interaction:{ mode:'index', intersect:false },
+      plugins:{ legend:{ position:'bottom', labels:{ boxWidth:12, font:{ size:12 } } },
+        tooltip:{ callbacks:{ footer: it => { const i = it[0].dataIndex; return 'Veículos na matriz (sem repetir): '+fmtV(C.tot[i])+(C.fut[i]?' (programado)':''); } } } },
+      scales:{ y:{ beginAtZero:true, ticks:{ precision:0 }, title:{ display:true, text:'Veículos' } }, x:{ ticks:{ maxRotation:60, autoSkip:true, font:{ size:11 } } } },
+      onClick:(e, els) => { const b = els.find(x => x.datasetIndex < 2); if (b) volDiaAbrir(C.dias[b.index]); } } });
+}
+function volDraw1(){
   const el = document.getElementById('vol-chart'), C = S.vol.ch;
   if (_volChart) { _volChart.destroy(); _volChart = null; }
   if (!el || !C || !window.Chart) return;
