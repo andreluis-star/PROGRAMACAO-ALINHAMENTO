@@ -6,6 +6,7 @@
 <title>PORTOEX · Painel Situacional de Cargas</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
 <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js"></script>
 <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
@@ -163,6 +164,15 @@ input.i,textarea.i,select.i{width:100%;padding:9px 10px;border:1px solid var(--l
 .loc.gr{background:#eceff4;color:var(--soft)}
 @media print{.xbtn,.hidbox,.msgpanel,header,nav.tabs,.toolbar,.srcline,#loading{display:none!important}main{padding:0}.d1 tr.det{display:table-row!important}}
 @media (max-width:700px){.search{width:100%}.datenav{margin-left:0}.vgrid{grid-template-columns:1fr}}
+/* Volumetria */
+.vcardx{background:var(--card);border-radius:12px;padding:12px 14px;box-shadow:0 1px 3px rgba(0,0,0,.06);margin-bottom:14px}
+.vgrid2{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:14px}
+.vh{margin:0 0 8px;font-size:21px;color:var(--navy)} .vh small{font-family:Inter;font-size:12px;color:var(--soft);font-weight:500;margin-left:6px}
+.vt td.n{text-align:right;white-space:nowrap}
+.vt.dly tr{cursor:pointer} .vt.dly tr.fut td{background:#fbf6f1;color:#7a5a3e} .vt.dly tr.sel td{box-shadow:inset 0 0 0 9999px rgba(42,111,219,.07)}
+.vt tr.tot td{background:#f3f5f9;font-weight:700}
+.vdelta{font-weight:700;font-size:12px;white-space:nowrap} .vdelta.up{color:var(--orange)} .vdelta.dn{color:var(--info)}
+@media (max-width:900px){.vgrid2{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -194,6 +204,7 @@ input.i,textarea.i,select.i{width:100%;padding:9px 10px;border:1px solid var(--l
 </header>
 <nav class="tabs" id="tabs">
   <button data-t="pan" class="on">📍 Panorama</button>
+  <button data-t="vol">📊 Volumetria</button>
   <button data-t="col">🚚 Coletas</button>
   <button data-t="sai">📦 Entregas / Embarques</button>
   <button data-t="agd">📅 Agendadas</button>
@@ -211,7 +222,7 @@ input.i,textarea.i,select.i{width:100%;padding:9px 10px;border:1px solid var(--l
 /* ============================================================
    CONFIGURAÇÃO
    ============================================================ */
-const APP_VERSION = '2026.12.01-2';
+const APP_VERSION = '2026.12.03-1';
 
 // Conferência Geral (Firestore + Auth) — mesmo projeto do conferente.html
 const FB_CONF = {
@@ -742,6 +753,7 @@ function render(){
   b.style.background = nHigh ? 'var(--bad)' : 'var(--warn)';
   const m = $('#main');
   if (S.busca) { m.innerHTML = viewBusca(); return; }
+  if (S.tab === 'vol') { m.innerHTML = viewVol(); volDraw(); return; }
   if (S.tab === 'trf') { m.innerHTML = viewTrf() + (day && day.status === 'ok' ? rodape() : ''); return; }
   if (!day || day.status !== 'ok') { m.innerHTML = '<div class="empty">Não encontrei a aba <b>'+esc(S.ref)+'</b> na planilha de Programação.<br><span class="small">Planilha: '+esc(S.sheetId)+' ('+esc(S.sheetFonte)+')</span></div>' + (S.tab === 'agd' ? viewAgd() : ''); return; }
   m.innerHTML = ({pan:viewPan, col:viewCol, sai:viewSai, agd:viewAgd, ale:viewAle, inv:viewInv, d1:viewD1, hoje:viewHoje}[S.tab])() + rodape();
@@ -1624,6 +1636,316 @@ function trfInterpretar(M){
   const tot = itens.reduce((t, x) => ({ qt: t.qt+1, vol: t.vol+x.vol, peso: t.peso+x.peso, valor: t.valor+x.valor }), { qt:0, vol:0, peso:0, valor:0 });
   tot.peso = Math.round(tot.peso*100)/100; tot.valor = Math.round(tot.valor*100)/100;
   return { itens, info, tot, repetidas, ignoradas, dataSug, colunas: Object.keys(col) };
+}
+
+/* ============================================================
+   VOLUMETRIA — compilado diário de COLETAS × ENTREGAS/EMBARQUES que passam pela MATRIZ
+   Regra (por linha da Programação):
+     • conta COLETA, ENTREGA, EMBARQUE e DEVOLUÇÃO (linhas de veículo, manutenção, "liberar motorista" etc. ficam fora)
+     • NÃO passa pela matriz quando: termo de operação direta na linha (ex.: ASIA / Porto de Itapoá),
+       termo na mensagem do veículo, a mesma NF/DI é coletada e entregue pelo mesmo veículo no mesmo dia,
+       ou o veículo foi marcado manualmente como "fora da matriz" naquele dia
+     • Status com termo de cancelamento não conta
+   Parâmetro = estatística dos dias fechados do período (média, mediana, faixa normal P25–P75, P90, máx.)
+   Histórico: cada dia fechado é gravado em painel_alinhamento/<dd-mm-aaaa>.volumetria (sobrevive à troca de planilha)
+   ============================================================ */
+const VOL_CFG_ID = '_cfg_volumetria';
+const VOL_DEF = {
+  termosLinha: 'asia porto, porto de itapoa, porto itapoa',
+  termosVeic: '',
+  termosCancel: 'cancelad, cancelou',
+  metaCol: '', metaSai: '', metaTot: ''
+};
+S.vol = { periodo: '30', metrica: 'qt', base: 'p', cfg: Object.assign({}, VOL_DEF, lsGet('ps_volcfg') || {}),
+  alinAll: {}, hist: {}, sub: null, subOk: null, loading: false, tentados: new Set(), salvos: {}, ch: null };
+
+const VOL_TIPO = { COLETA:'col', ENTREGA:'ent', EMBARQUE:'emb', DEVOLUCAO:'dev' };
+const VOL_MET = { qt:'Operações', nf:'NFs', vol:'Volumes', peso:'Peso (kg)' };
+const SEM3 = ['dom','seg','ter','qua','qui','sex','sáb'];
+
+function volLimpa(s){ return ' '+norm(s).replace(/[^a-z0-9]+/g,' ').trim()+' '; }
+function volTermos(s){ return String(s||'').split(',').map(t => volLimpa(t).trim()).filter(Boolean); }
+function volTem(txt, termos){ if (!termos.length) return ''; const t = volLimpa(txt); return termos.find(x => t.includes(' '+x+' ')) || ''; }
+
+function volSub(){
+  if (S.vol.sub) return;
+  S.vol.sub = fs.collection('painel_alinhamento').onSnapshot(snap => {
+    const alin = {}, hist = {};
+    snap.docs.forEach(d => {
+      const v = d.data();
+      if (d.id === VOL_CFG_ID) { S.vol.cfg = Object.assign({}, VOL_DEF, v.cfg || {}); lsSet('ps_volcfg', S.vol.cfg); return; }
+      if (!/^\d{2}-\d{2}-\d{4}$/.test(d.id)) return;
+      const dia = d.id.replace(/-/g,'/');
+      alin[dia] = v; if (v.volumetria) hist[dia] = v.volumetria;
+    });
+    S.vol.alinAll = alin; S.vol.hist = hist; S.vol.subOk = true; render();
+  }, err => { console.warn('volumetria/painel_alinhamento', err); S.vol.subOk = false; render(); });
+}
+function volOv(dia){ const a = S.vol.alinAll[dia] || S.alin[dia] || {}; return a.matriz || {}; }
+
+// Classifica as linhas de um dia: M = passa pela matriz · D = direto (não passa) · X = cancelada
+function volLinhas(dia){
+  const D = S.days[dia]; if (!D || D.status !== 'ok') return null;
+  const C = S.vol.cfg, ov = volOv(dia);
+  const tL = volTermos(C.termosLinha), tV = volTermos(C.termosVeic), tC = volTermos(C.termosCancel);
+  const linhas = D.rows.filter(r => VOL_TIPO[r.tipo]);
+  const byPl = {};
+  linhas.forEach(r => { const p = byPl[r.placa] = byPl[r.placa] || { c:new Set(), s:new Set() };
+    r.keys.filter(k => k.startsWith('DI') || k.length >= 5).forEach(k => (r.tipo === 'COLETA' ? p.c : p.s).add(k)); });
+  return linhas.map(r => {
+    const V = D.vehicles[r.placa] || {};
+    if (volTem(r.status, tC)) return { r, cls:'X', why:'status cancelado' };
+    const o = ov[r.placa];
+    if (o === 'M') return { r, cls:'M', why:'manual: passa pela matriz' };
+    if (o === 'D') return { r, cls:'D', why:'manual: veículo fora da matriz' };
+    let t = volTem(r.op, tL); if (t) return { r, cls:'D', why:'operação direta ("'+t+'")' };
+    t = volTem((V.turno||'')+' '+(V.tipoVeiculo||''), tV); if (t) return { r, cls:'D', why:'mensagem do veículo ("'+t+'")' };
+    const p = byPl[r.placa], outro = r.tipo === 'COLETA' ? p.s : p.c;
+    if (r.keys.some(k => outro.has(k))) return { r, cls:'D', why:'coleta e entrega no mesmo veículo/dia' };
+    return { r, cls:'M', why:'' };
+  });
+}
+function volS(list){ const t = { qt:list.length, nf:0, vol:0, peso:0 };
+  list.forEach(r => { t.nf += Math.max(1, r.keys.length); t.vol += numBR(r.vol); t.peso += numBR(r.peso); });
+  t.vol = Math.round(t.vol); t.peso = Math.round(t.peso); return t; }
+function volG(list){ return { p: volS(list), e: volS(list.filter(r => r.exec || r.st === 'ok')) }; }
+function volResumo(dia){
+  const L = volLinhas(dia); if (!L) return null;
+  const g = { col:[], ent:[], emb:[], dev:[] }, dir = { col:0, sai:0 }; let canc = 0;
+  L.forEach(x => { if (x.cls === 'X') { canc++; return; } const k = VOL_TIPO[x.r.tipo];
+    if (x.cls === 'D') { dir[k === 'col' ? 'col' : 'sai']++; return; } g[k].push(x.r); });
+  const veic = new Set([].concat(g.col, g.ent, g.emb, g.dev).map(r => r.placa)).size;
+  return { col: volG(g.col), ent: volG(g.ent), emb: volG(g.emb), dev: volG(g.dev), dir, canc, veic };
+}
+// valor de um grupo: col | ent | emb | dev | sai | tot
+function volV(res, grp, met, base){
+  if (!res) return null;
+  met = met || S.vol.metrica; base = base || S.vol.base;
+  const one = k => (res[k] && res[k][base] ? res[k][base][met] : 0) || 0;
+  if (grp === 'sai') return one('ent') + one('emb') + one('dev');
+  if (grp === 'tot') return one('col') + one('ent') + one('emb') + one('dev');
+  return one(grp);
+}
+
+// grava o compilado dos dias fechados (sobrevive à troca trimestral da planilha)
+function volSalvar(dia, res){
+  if (!auth.currentUser || S.vol.subOk !== true) return;
+  const obj = { col:res.col, ent:res.ent, emb:res.emb, dev:res.dev, dir:res.dir, canc:res.canc, veic:res.veic };
+  const j = JSON.stringify(obj), h = S.vol.hist[dia];
+  if (S.vol.salvos[dia] === j) return;
+  if (h && JSON.stringify({ col:h.col, ent:h.ent, emb:h.emb, dev:h.dev, dir:h.dir, canc:h.canc, veic:h.veic }) === j) { S.vol.salvos[dia] = j; return; }
+  S.vol.salvos[dia] = j;
+  fs.collection('painel_alinhamento').doc(alinId(dia)).set({ volumetria: Object.assign({ v:1, sheetId: S.sheetId,
+    salvoEm: firebase.firestore.FieldValue.serverTimestamp(), salvoPor: (auth.currentUser && auth.currentUser.email) || '' }, obj) }, { merge:true })
+    .catch(e => { console.warn('salvar volumetria', dia, e); delete S.vol.salvos[dia]; });
+}
+
+function volDias(){
+  const hoje = fmtD(new Date()), set = new Set(diasOk());
+  if (S.tabs) Object.keys(S.tabs).forEach(d => set.add(d));
+  else for (let i = 1; i <= 140; i++) { const d = addD(hoje, -i); const w = parseD(d).getDay(); if (w && w !== 6) set.add(d); }
+  Object.keys(S.vol.hist).forEach(d => set.add(d));
+  const all = [...set].sort(cmpD), fech = all.filter(d => cmpD(d, hoje) < 0);
+  const P = S.vol.periodo; let per, fut = all.filter(d => cmpD(d, hoje) >= 0).slice(0, 6);
+  if (P === 'mes' || P === 'mesant') {
+    const ref = parseD(hoje); ref.setDate(1); if (P === 'mesant') { ref.setMonth(ref.getMonth()-1); fut = []; }
+    per = fech.filter(d => { const x = parseD(d); return x.getMonth() === ref.getMonth() && x.getFullYear() === ref.getFullYear(); });
+  } else per = fech.slice(-(+P));
+  return { per, fut, hoje };
+}
+async function volEnsure(dias){
+  if (S.vol.loading || S.loading) return;
+  const need = dias.filter(d => !(S.days[d] && S.days[d].status === 'ok') && !S.vol.tentados.has(d) && (S.tabs ? S.tabs[d] != null : true));
+  if (!need.length) return;
+  S.vol.loading = true; need.forEach(d => S.vol.tentados.add(d));
+  let n = 0;
+  try { await pLimit(need, 6, async d => { await loadDay(d); n++; showLoading('Volumetria: lendo abas… '+n+'/'+need.length); }); }
+  finally { S.vol.loading = false; hideLoading(); render(); }
+}
+
+function volStats(vals){
+  const a = vals.filter(v => v != null).slice().sort((x,y) => x-y), n = a.length;
+  if (!n) return null;
+  const q = p => { const i = (n-1)*p, lo = Math.floor(i), hi = Math.ceil(i); return a[lo] + (a[hi]-a[lo])*(i-lo); };
+  const media = a.reduce((s,v) => s+v, 0)/n;
+  return { n, media, med:q(.5), p25:q(.25), p75:q(.75), p90:q(.9), min:a[0], max:a[n-1] };
+}
+function volFaixa(v, st){
+  if (v == null || !st || st.n < 5) return '';
+  if (v < st.p25) return '<span class="pill p-info">Baixo</span>';
+  if (v <= st.p75) return '<span class="pill p-ok">Normal</span>';
+  if (v <= st.p90) return '<span class="pill p-warn">Alto</span>';
+  return '<span class="pill p-bad">Pico</span>';
+}
+function volDelta(v, ref){
+  if (v == null || !ref) return '';
+  const p = Math.round((v/ref - 1)*100);
+  return '<span class="vdelta '+(p > 0 ? 'up' : p < 0 ? 'dn' : '')+'">'+(p > 0 ? '▲ +' : p < 0 ? '▼ ' : '= ')+p+'%</span>';
+}
+const fmtV = v => v == null ? '—' : Math.round(v).toLocaleString('pt-BR');
+
+function viewVol(){
+  volSub();
+  const { per, fut, hoje } = volDias();
+  volEnsure([...per, ...fut]);
+  const met = S.vol.metrica, base = S.vol.base;
+  // dados por dia
+  const dado = d => {
+    const live = volResumo(d);
+    if (live) { if (cmpD(d, hoje) < 0) volSalvar(d, live); return Object.assign({ fonte:'planilha' }, live); }
+    const h = S.vol.hist[d]; return h ? Object.assign({ fonte:'histórico' }, h) : null;
+  };
+  const rowsPer = per.map(d => ({ d, x: dado(d) })).filter(o => o.x);
+  const rowsFut = fut.map(d => ({ d, x: dado(d) })).filter(o => o.x);
+  const st = {}; ['col','ent','emb','dev','sai','tot'].forEach(g => st[g] = volStats(rowsPer.map(o => volV(o.x, g))));
+  const semana = {}; rowsPer.forEach(o => { const w = parseD(o.d).getDay(); (semana[w] = semana[w] || []).push(o); });
+  const mediaSem = (g, w) => { const l = semana[w] || []; return l.length ? l.reduce((s,o) => s + volV(o.x, g), 0)/l.length : null; };
+  const refDia = (g, d) => { const w = parseD(d).getDay(); return (semana[w] && semana[w].length >= 2) ? mediaSem(g, w) : (st[g] && st[g].media); };
+  const C = S.vol.cfg, meta = { col:+C.metaCol||0, sai:+C.metaSai||0, tot:+C.metaTot||0 };
+  const usaMeta = met === 'qt';
+
+  // toolbar
+  const btn = (k, v, l, cnt) => '<button class="fbtn'+(S.vol[k]===v?' on':'')+'" onclick="S.vol.'+k+'=\''+v+'\';render()">'+l+'</button>';
+  let h = '<div class="toolbar"><span class="muted small">Período:</span>'+
+    [['15','15 dias'],['30','30 dias'],['60','60 dias'],['90','90 dias'],['mes','Mês atual'],['mesant','Mês anterior']].map(([v,l]) => btn('periodo', v, l)).join('')+
+    '<span class="muted small" style="margin-left:8px">Medir:</span>'+Object.keys(VOL_MET).map(v => btn('metrica', v, VOL_MET[v])).join('')+
+    '<span class="muted small" style="margin-left:8px">Base:</span>'+btn('base','p','Programado')+btn('base','e','Executado')+
+    '<button class="fbtn" style="margin-left:auto" onclick="volCfgAbrir()">⚙ Regras da matriz</button><button class="fbtn" onclick="volCsv()">⬇ CSV</button></div>';
+  if (S.vol.subOk === false) h += '<div class="empty" style="margin-bottom:12px">Não consegui ler/gravar o histórico no Firestore (painel_alinhamento). Os números da planilha aparecem normalmente, mas os dias de planilhas antigas não ficam guardados.</div>';
+  if (!rowsPer.length) return h + '<div class="empty">'+(S.vol.loading ? 'Lendo as abas do período…' : 'Nenhum dia fechado com dados no período.')+'</div>';
+
+  // KPIs do dia selecionado
+  const R = S.ref, xr = dado(R), fechado = cmpD(R, hoje) < 0;
+  const kp = (cls, g, l) => {
+    const v = volV(xr, g), ref = refDia(g, R), m = usaMeta && meta[g];
+    return '<div class="kpi '+cls+'"><div class="l">'+l+' · '+curto(R)+(fechado?'':' (prog.)')+'</div><div class="v">'+fmtV(v)+'</div>'+
+      '<div class="s">parâmetro '+SEM3[parseD(R).getDay()]+': <b>'+fmtV(ref)+'</b> '+volDelta(v, ref)+' '+volFaixa(v, st[g])+'</div>'+
+      (m ? '<div class="s">meta <b>'+fmtV(m)+'</b> '+volDelta(v, m)+'</div>' : '')+'</div>';
+  };
+  h += '<div class="kpis">'+
+    (xr ? kp('b','col','Coletas') + kp('o','sai','Entregas / Embarques') + kp('','tot','Total matriz')
+        : '<div class="kpi"><div class="l">'+esc(R)+'</div><div class="v">—</div><div class="s">sem aba na Programação</div></div>')+
+    '<div class="kpi g"><div class="l">Parâmetro diário · total</div><div class="v">'+fmtV(st.tot.media)+'</div><div class="s">faixa normal <b>'+fmtV(st.tot.p25)+'–'+fmtV(st.tot.p75)+'</b> · pico &gt; '+fmtV(st.tot.p90)+' · '+st.tot.n+' dias</div></div>'+
+    (xr ? '<div class="kpi"><div class="l">Fora da matriz · '+curto(R)+'</div><div class="v">'+((xr.dir.col||0)+(xr.dir.sai||0))+'</div><div class="s">'+(xr.dir.col||0)+' coletas · '+(xr.dir.sai||0)+' saídas diretas (operações)'+(xr.fonte==='planilha'?' · <a href="#" onclick="volDiaAbrir(\''+R+'\');return false">ver veículos</a>':'')+'</div></div>' : '')+
+    '</div>';
+
+  // gráfico
+  const todos = rowsPer.concat(rowsFut);
+  S.vol.ch = { labels: todos.map(o => curto(o.d)+' '+SEM3[parseD(o.d).getDay()]), dias: todos.map(o => o.d),
+    col: todos.map(o => volV(o.x,'col')), sai: todos.map(o => volV(o.x,'sai')), fut: todos.map(o => cmpD(o.d, hoje) >= 0),
+    mCol: st.col.media, mSai: st.sai.media, metaCol: usaMeta ? meta.col : 0, metaSai: usaMeta ? meta.sai : 0, met: VOL_MET[met] };
+  h += '<div class="vcardx"><div class="sec-title" style="margin:0 0 6px"><h2>'+VOL_MET[met]+' por dia — só o que passa pela matriz</h2><span class="hint">'+(base==='e'?'executado (coluna K ou status OK)':'programado')+' · tracejado = parâmetro (média dos dias fechados) · barras claras = dias programados (hoje em diante) · clique numa barra para abrir o dia</span></div><div style="height:320px"><canvas id="vol-chart"></canvas></div></div>';
+
+  // parâmetros
+  const pl = (g, l) => { const s = st[g]; if (!s) return '';
+    const m = usaMeta && meta[g];
+    return '<tr><td><b>'+l+'</b></td><td class="n"><b>'+fmtV(s.media)+'</b></td><td class="n">'+fmtV(s.med)+'</td><td class="n">'+fmtV(s.min)+'</td><td class="n">'+fmtV(s.p25)+' – '+fmtV(s.p75)+'</td><td class="n">'+fmtV(s.p90)+'</td><td class="n">'+fmtV(s.max)+'</td><td class="n">'+(m?fmtV(m):'—')+'</td></tr>'; };
+  h += '<div class="vgrid2"><div class="vcardx"><h3 class="vh">Parâmetro do período <small>'+rowsPer.length+' dias fechados · '+esc(curto(rowsPer[0].d))+' a '+esc(curto(rowsPer[rowsPer.length-1].d))+'</small></h3>'+
+    '<div class="tbl-wrap"><table class="vt"><thead><tr><th></th><th>Média/dia</th><th>Mediana</th><th>Mín.</th><th>Faixa normal (P25–P75)</th><th>Alto até (P90)</th><th>Máx.</th><th>Meta</th></tr></thead><tbody>'+
+    pl('col','Coletas')+pl('ent','· Entregas')+pl('emb','· Embarques')+pl('dev','· Devoluções')+pl('sai','Entregas / Embarques')+pl('tot','TOTAL MATRIZ')+'</tbody></table></div>'+
+    '<div class="muted small" style="margin-top:6px">Faixas: abaixo do P25 = Baixo · P25–P75 = Normal · até P90 = Alto · acima = Pico.</div></div>';
+  const ws = [1,2,3,4,5,6].filter(w => semana[w]);
+  h += '<div class="vcardx"><h3 class="vh">Média por dia da semana <small>parâmetro usado na comparação do dia</small></h3><div class="tbl-wrap"><table class="vt"><thead><tr><th></th><th>Dias</th><th>Coletas</th><th>Entr./Emb.</th><th>Total</th></tr></thead><tbody>'+
+    ws.map(w => '<tr><td><b>'+SEMANA[w]+'</b></td><td class="n">'+semana[w].length+'</td><td class="n">'+fmtV(mediaSem('col',w))+'</td><td class="n">'+fmtV(mediaSem('sai',w))+'</td><td class="n"><b>'+fmtV(mediaSem('tot',w))+'</b></td></tr>').join('')+
+    '</tbody></table></div></div></div>';
+
+  // tabela diária
+  const linha = (o, futuro) => { const x = o.x, tot = volV(x,'tot'), ref = refDia('tot', o.d);
+    const exP = x.col && x.col.p.qt + x.ent.p.qt + x.emb.p.qt + x.dev.p.qt, exE = x.col && x.col.e.qt + x.ent.e.qt + x.emb.e.qt + x.dev.e.qt;
+    return '<tr class="'+(futuro?'fut':'')+(o.d===R?' sel':'')+'" onclick="volDiaAbrir(\''+o.d+'\')"><td><b>'+curto(o.d)+'</b> <span class="muted">'+SEM3[parseD(o.d).getDay()]+'</span></td>'+
+      '<td class="n">'+fmtV(volV(x,'col'))+'</td><td class="n">'+fmtV(volV(x,'ent'))+'</td><td class="n">'+fmtV(volV(x,'emb'))+'</td><td class="n">'+fmtV(volV(x,'dev'))+'</td><td class="n"><b>'+fmtV(volV(x,'sai'))+'</b></td>'+
+      '<td class="n"><b>'+fmtV(tot)+'</b></td><td>'+volDelta(tot, ref)+'</td><td>'+volFaixa(tot, st.tot)+'</td>'+
+      '<td class="n">'+(exP ? Math.round(exE*100/exP)+'%' : '—')+'</td><td class="n">'+((x.dir.col||0)+(x.dir.sai||0) || '')+'</td><td class="n">'+(x.veic||'')+'</td>'+
+      '<td class="small muted">'+(futuro ? 'programado' : x.fonte)+'</td></tr>'; };
+  h += '<div class="sec-title"><h2>Compilado diário</h2><span class="hint">'+VOL_MET[met]+' '+(base==='e'?'executadas':'programadas')+' · "vs parâmetro" compara o total com a média do mesmo dia da semana · clique no dia para ver os veículos e ajustar quem passa pela matriz</span></div>'+
+    '<div class="tbl-wrap"><table class="vt dly"><thead><tr><th>Dia</th><th>Coletas</th><th>Entregas</th><th>Embarques</th><th>Devol.</th><th>Entr./Emb.</th><th>Total</th><th>vs parâmetro</th><th>Faixa</th><th>% executado</th><th>Fora matriz</th><th>Veículos</th><th>Fonte</th></tr></thead><tbody>'+
+    rowsFut.slice().reverse().map(o => linha(o, true)).join('')+rowsPer.slice().reverse().map(o => linha(o, false)).join('')+
+    '<tr class="tot"><td>MÉDIA</td><td class="n">'+fmtV(st.col.media)+'</td><td class="n">'+fmtV(st.ent.media)+'</td><td class="n">'+fmtV(st.emb.media)+'</td><td class="n">'+fmtV(st.dev.media)+'</td><td class="n">'+fmtV(st.sai.media)+'</td><td class="n">'+fmtV(st.tot.media)+'</td><td colspan="6"></td></tr>'+
+    '</tbody></table></div>';
+  h += '<div class="muted small" style="margin-top:8px">Conta só linhas de COLETA, ENTREGA, EMBARQUE e DEVOLUÇÃO. Fica <b>fora da matriz</b>: linha com termo de operação direta ('+esc(C.termosLinha||'—')+'), veículo com termo na mensagem ('+esc(C.termosVeic||'—')+'), NF coletada e entregue pelo mesmo veículo no mesmo dia, ou veículo marcado manualmente. Status com '+esc(C.termosCancel||'—')+' não conta. Operações = linhas da Programação · NFs = notas/DIs nas linhas. Dias fechados ficam gravados no histórico e continuam aparecendo quando a planilha trimestral for trocada.</div>';
+  return h;
+}
+
+let _volChart = null;
+function volDraw(){
+  const el = document.getElementById('vol-chart'), C = S.vol.ch;
+  if (_volChart) { _volChart.destroy(); _volChart = null; }
+  if (!el || !C || !window.Chart) return;
+  const lin = (label, v, cor, dash) => ({ type:'line', label, data: C.labels.map(() => v), borderColor: cor, borderDash: dash, borderWidth: 1.6, pointRadius: 0, fill: false, order: 0 });
+  const ds = [
+    { label:'Coletas', data:C.col, backgroundColor:C.fut.map(f => f ? 'rgba(26,58,110,.35)' : '#1A3A6E'), borderRadius:3, order:2 },
+    { label:'Entregas / Embarques', data:C.sai, backgroundColor:C.fut.map(f => f ? 'rgba(232,97,26,.35)' : '#E8611A'), borderRadius:3, order:2 },
+    lin('Parâmetro coletas', C.mCol, '#1A3A6E', [6,4]), lin('Parâmetro entr./emb.', C.mSai, '#E8611A', [6,4])
+  ];
+  if (C.metaCol) ds.push(lin('Meta coletas', C.metaCol, '#1f9d55', [2,3]));
+  if (C.metaSai) ds.push(lin('Meta entr./emb.', C.metaSai, '#c98a00', [2,3]));
+  _volChart = new Chart(el, { type:'bar', data:{ labels:C.labels, datasets:ds },
+    options:{ animation:false, maintainAspectRatio:false, interaction:{ mode:'index', intersect:false },
+      plugins:{ legend:{ position:'bottom', labels:{ boxWidth:12, font:{ size:12 } } },
+        tooltip:{ callbacks:{ footer: it => { const i = it[0].dataIndex; return 'Total: '+fmtV((C.col[i]||0)+(C.sai[i]||0))+(C.fut[i]?' (programado)':''); } } } },
+      scales:{ y:{ beginAtZero:true, title:{ display:true, text:C.met } }, x:{ ticks:{ maxRotation:60, autoSkip:true, font:{ size:11 } } } },
+      onClick:(e, els) => { const b = els.find(x => x.datasetIndex < 2); if (b) volDiaAbrir(C.dias[b.index]); } } });
+}
+
+/* ---------- detalhe do dia: veículos × matriz ---------- */
+function volDiaAbrir(dia){
+  const L = volLinhas(dia);
+  if (!L) { const x = S.vol.hist[dia]; modal('<button class="close" onclick="fecharModal()">✕</button><h2>'+esc(dia)+'</h2><div class="empty">Dia vindo do histórico gravado — a aba não está na planilha atual, então não dá para ver as linhas.'+(x?'<br>Total matriz: <b>'+fmtV(volV(x,'tot'))+'</b>':'')+'</div>'); return; }
+  const D = S.days[dia], ov = volOv(dia), g = {};
+  L.forEach(x => { const p = x.r.placa; const o = g[p] = g[p] || { placa:p, V:D.vehicles[p] || {}, M:{c:0,s:0}, D:{c:0,s:0}, X:0, why:{} };
+    if (x.cls === 'X') { o.X++; return; } o[x.cls][x.r.tipo === 'COLETA' ? 'c' : 's']++; if (x.why) o.why[x.why] = (o.why[x.why]||0) + 1; });
+  const vs = Object.values(g).sort((a,b) => (a.V.ordem||0) - (b.V.ordem||0));
+  const res = volResumo(dia);
+  const b = (p, v, l, on) => '<button class="fbtn'+(on?' on':'')+'" onclick="volOvSet(\''+dia+'\',\''+p+'\',\''+v+'\')">'+l+'</button>';
+  let h = '<button class="close" onclick="fecharModal()">✕</button><h2>'+esc(dia)+' · '+SEMANA[parseD(dia).getDay()]+'</h2>'+
+    '<div class="small" style="margin-bottom:8px">Passa pela matriz: <b>'+res.col.p.qt+'</b> coletas · <b>'+(res.ent.p.qt+res.emb.p.qt+res.dev.p.qt)+'</b> entregas/embarques · fora: '+res.dir.col+' coletas, '+res.dir.sai+' saídas'+(res.canc?' · '+res.canc+' canceladas':'')+'</div>'+
+    '<div class="tbl-wrap"><table class="vt"><thead><tr><th>Placa</th><th>Motorista / mensagem</th><th>Matriz (col / saí)</th><th>Fora (col / saí)</th><th>Motivo</th><th>Classificação</th></tr></thead><tbody>'+
+    vs.map(o => { const cur = ov[o.placa] || '';
+      return '<tr><td><span class="plate sm">'+esc(o.placa)+'</span></td><td class="small"><b>'+esc(o.V.motorista||'')+'</b><br><span class="muted">'+esc(cut(o.V.turno||'',70))+'</span></td>'+
+        '<td class="n">'+o.M.c+' / '+o.M.s+'</td><td class="n">'+(o.D.c+o.D.s ? '<b style="color:var(--bad)">'+o.D.c+' / '+o.D.s+'</b>' : '—')+(o.X?' <span class="muted small">('+o.X+' canc.)</span>':'')+'</td>'+
+        '<td class="small muted">'+Object.keys(o.why).map(w => esc(w)+' ('+o.why[w]+')').join('<br>')+'</td>'+
+        '<td style="white-space:nowrap">'+b(o.placa,'','Auto',!cur)+b(o.placa,'M','Matriz',cur==='M')+b(o.placa,'D','Fora',cur==='D')+'</td></tr>'; }).join('')+
+    '</tbody></table></div><div class="muted small" style="margin-top:8px">"Auto" segue as regras (⚙ Regras da matriz). "Matriz" conta todas as linhas do veículo; "Fora" tira todas. Fica salvo para todos.</div>';
+  modal(h);
+}
+async function volOvSet(dia, placa, v){ await setAlin(dia, 'matriz', placa, v); volDiaAbrir(dia); }
+
+/* ---------- regras ---------- */
+function volCfgAbrir(){
+  const C = S.vol.cfg;
+  modal('<button class="close" onclick="fecharModal()">✕</button><h2>⚙ Regras da matriz — Volumetria</h2>'+
+    '<label class="f">Termos de operação direta na linha (coluna A) — essas linhas NÃO passam pela matriz</label><textarea class="i" id="vc-l" rows="2">'+esc(C.termosLinha)+'</textarea>'+
+    '<label class="f">Termos na mensagem do veículo (título do bloco) — o veículo inteiro fica fora da matriz</label><textarea class="i" id="vc-v" rows="2" placeholder="ex.: veiculo asia, porto itapoa">'+esc(C.termosVeic)+'</textarea>'+
+    '<label class="f">Termos de cancelamento no Status (coluna T) — a linha não conta</label><input class="i" id="vc-c" value="'+esc(C.termosCancel)+'">'+
+    '<div class="row2"><div><label class="f">Meta diária — coletas (operações)</label><input class="i" id="vc-mc" type="number" min="0" value="'+esc(C.metaCol)+'"></div><div><label class="f">Meta diária — entregas/embarques</label><input class="i" id="vc-ms" type="number" min="0" value="'+esc(C.metaSai)+'"></div></div>'+
+    '<label class="f">Meta diária — total matriz (operações)</label><input class="i" id="vc-mt" type="number" min="0" value="'+esc(C.metaTot)+'">'+
+    '<div class="small muted" style="margin-top:8px">Termos separados por vírgula; acentos e maiúsculas não importam. Metas em branco = sem meta (vale só para "Operações").</div>'+
+    '<div style="display:flex;gap:8px;margin-top:16px"><button class="btn o" onclick="volCfgSalvar()">Salvar para todos</button><button class="btn g" onclick="fecharModal()">Cancelar</button></div>');
+}
+async function volCfgSalvar(){
+  const C = { termosLinha:$('#vc-l').value.trim(), termosVeic:$('#vc-v').value.trim(), termosCancel:$('#vc-c').value.trim(),
+    metaCol:$('#vc-mc').value.trim(), metaSai:$('#vc-ms').value.trim(), metaTot:$('#vc-mt').value.trim() };
+  S.vol.cfg = Object.assign({}, VOL_DEF, C); lsSet('ps_volcfg', S.vol.cfg); fecharModal(); render();
+  try { await fs.collection('painel_alinhamento').doc(VOL_CFG_ID).set({ cfg:C, atualizadoEm: firebase.firestore.FieldValue.serverTimestamp(), atualizadoPor:(auth.currentUser&&auth.currentUser.email)||'' }, { merge:true }); }
+  catch(e) { console.warn('salvar regras volumetria', e); alert('Regras aplicadas só neste navegador (sem permissão para gravar no Firestore).'); }
+}
+
+/* ---------- exportação ---------- */
+function volCsv(){
+  const { per, fut, hoje } = volDias();
+  const dado = d => volResumo(d) || S.vol.hist[d];
+  const cab = ['Dia','Semana','Situação'];
+  const grupos = [['col','Coletas'],['ent','Entregas'],['emb','Embarques'],['dev','Devoluções'],['sai','Entregas+Embarques'],['tot','Total matriz']];
+  ['p','e'].forEach(b => Object.keys(VOL_MET).forEach(m => grupos.forEach(([g,l]) => cab.push(l+' - '+VOL_MET[m]+' - '+(b==='p'?'programado':'executado')))));
+  cab.push('Fora matriz coletas','Fora matriz saídas','Canceladas','Veículos');
+  const lin = [cab];
+  per.concat(fut).forEach(d => { const x = dado(d); if (!x) return;
+    const l = [d, SEMANA[parseD(d).getDay()], cmpD(d, hoje) < 0 ? 'fechado' : 'programado'];
+    ['p','e'].forEach(b => Object.keys(VOL_MET).forEach(m => grupos.forEach(([g]) => l.push(volV(x, g, m, b)))));
+    l.push(x.dir.col||0, x.dir.sai||0, x.canc||0, x.veic||0); lin.push(l); });
+  const txt = '﻿'+lin.map(l => l.map(v => { const s = String(v==null?'':v); return /[;"\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s; }).join(';')).join('\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type:'text/csv;charset=utf-8' }));
+  a.download = 'volumetria-matriz-'+hoje.replace(/\//g,'-')+'.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
 /* ---------- CONFIGURAÇÕES ---------- */
