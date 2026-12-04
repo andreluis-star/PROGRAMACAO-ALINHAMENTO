@@ -171,6 +171,30 @@ input.i,textarea.i,select.i{width:100%;padding:9px 10px;border:1px solid var(--l
 .vh{margin:0 0 8px;font-size:21px;color:var(--navy)} .vh small{font-family:Inter;font-size:12px;color:var(--soft);font-weight:500;margin-left:6px}
 .vt td.n{text-align:right;white-space:nowrap}
 .vt.dly tr{cursor:pointer} .vt.dly tr.fut td{background:#fbf6f1;color:#7a5a3e} .vt.dly tr.sel td{box-shadow:inset 0 0 0 9999px rgba(42,111,219,.07)}
+.pmodos{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.plegenda{font-size:12px;color:var(--soft);margin:-4px 0 10px;display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.pst{display:inline-block;width:10px;height:10px;border-radius:3px;margin-left:6px}
+.pgrupo{background:var(--card);border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,.06);border-top:4px solid var(--gc);padding:8px 10px 10px;margin-bottom:12px}
+.pghead{font-family:'Barlow Condensed';font-size:19px;font-weight:700;color:var(--gc);margin-bottom:7px}
+.pghead b{background:var(--gc);color:#fff;border-radius:10px;padding:0 8px;font-size:15px;margin-left:4px}
+.pmgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:7px}
+.pmini{border:1px solid var(--line);border-left:5px solid #b9c2d0;border-radius:8px;padding:5px 7px 4px;cursor:pointer;display:grid;grid-template-columns:auto 1fr;gap:2px 8px;align-items:center;background:#fff}
+.pmini:hover{box-shadow:0 2px 8px rgba(0,0,0,.12)}
+.pplate{background:#111;color:#fff;font-family:'Barlow Condensed';font-weight:700;font-size:24px;line-height:1.15;border-radius:5px;padding:1px 7px;letter-spacing:1.5px;grid-row:span 2}
+.pinfo{min-width:0;display:flex;flex-direction:column;font-size:12px;line-height:1.25}
+.pinfo b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
+.pinfo span{display:flex;gap:4px;flex-wrap:wrap}
+.pinfo i{font-style:normal;font-weight:700;font-size:11px;color:var(--soft)}
+.pinfo i.pc{color:var(--info)} .pinfo i.ps{color:var(--orange)} .pinfo i.pa{color:var(--bad)}
+.pbar{grid-column:1/-1;height:3px;background:#eceff4;border-radius:2px;overflow:hidden}
+.pbar i{display:block;height:100%;background:var(--ok)}
+.ppgrid{display:flex;flex-wrap:wrap;gap:6px}
+.pchip{font-family:'Barlow Condensed';font-weight:700;font-size:22px;letter-spacing:1.5px;border-radius:6px;padding:2px 10px;cursor:pointer;color:#fff;background:#111;border-bottom:5px solid #b9c2d0;position:relative}
+.pchip sup{color:#ffb4b4;font-size:13px;margin-left:2px}
+.pag{--sc:#b9c2d0} .pex{--sc:#e2a400} .pro{--sc:#2a6fdb} .pok{--sc:#1f9d55} .pz{--sc:#dde3ec}
+.pmini{border-left-color:var(--sc,#b9c2d0)} .pchip{border-bottom-color:var(--sc,#b9c2d0)} .pst{background:var(--sc)}
+.pmini.pz,.pchip.pz{opacity:.7}
+.modal .vcard{box-shadow:none;border:1px solid var(--line);margin-top:6px}
 .vt td.vsep{background:#eef2f8;font-family:'Barlow Condensed';font-weight:700;color:var(--navy);font-size:15px}
 .vt tr.tot td{background:#f3f5f9;font-weight:700}
 .vdelta{font-weight:700;font-size:12px;white-space:nowrap} .vdelta.up{color:var(--orange)} .vdelta.dn{color:var(--info)}
@@ -224,7 +248,7 @@ input.i,textarea.i,select.i{width:100%;padding:9px 10px;border:1px solid var(--l
 /* ============================================================
    CONFIGURAÇÃO
    ============================================================ */
-const APP_VERSION = '2026.12.04-2';
+const APP_VERSION = '2026.12.04-3';
 
 // Conferência Geral (Firestore + Auth) — mesmo projeto do conferente.html
 const FB_CONF = {
@@ -800,9 +824,62 @@ function viewPan(){
     kpi(semDest?'r':'g','Coletas sem destino', semDest, 'coletas de hoje sem saída programada', null, "col")+
     kpi(high?'r':'g','Alertas críticos', high, A.alerts.length+' alertas no total', null, "ale")+
     '</div>';
-  h += '<div class="sec-title"><h2>Veículos do dia</h2><span class="hint">progresso = linhas com hora na coluna K ou conferidas na Conferência Geral</span></div><div class="vgrid">';
-  h += A.V.map(vcard).join('') || '<div class="empty">Nenhum veículo nesta aba.</div>';
-  return h + '</div>';
+  const modo = S.panModo;
+  h += '<div class="sec-title"><h2>Veículos do dia</h2><span class="hint">progresso = linhas com hora na coluna K ou conferidas na Conferência Geral</span>'+
+    '<div class="pmodos">'+[['det','▦ Detalhado'],['res','▤ Resumido por evento'],['pla','▪ Só placas']].map(([k,l]) =>
+      '<button class="fbtn'+(modo===k?' on':'')+'" onclick="setPanModo(\''+k+'\')">'+l+'</button>').join('')+'</div></div>';
+  if (!A.V.length) return h + '<div class="empty">Nenhum veículo nesta aba.</div>';
+  if (modo === 'res' || modo === 'pla') return h + panGrupos(A.V, modo);
+  return h + '<div class="vgrid">' + A.V.map(vcard).join('') + '</div>';
+}
+/* ---------- PANORAMA: modelos resumidos, agrupados por evento ---------- */
+S.panModo = lsGet('ps_pan_modo') || 'det';
+function setPanModo(m){ S.panModo = m; lsSet('ps_pan_modo', m); render(); }
+const PAN_GRUPOS = [
+  ['ce',  '🔄 Coletas e entregas',   '#6b4fbb'],
+  ['col', '📥 Só coletas',           '#1A3A6E'],
+  ['sai', '📤 Só entregas / embarques', '#E8611A'],
+  ['out', '🚛 Transferência / outros', '#5b667a'],
+  ['man', '🔧 Manutenção',            '#d23b3b'],
+  ['sem', '⏸ Sem cargas',            '#9aa3b2']
+];
+function panEvento(v){
+  const c = v.rows.filter(isColeta).length, sd = v.rows.filter(isSaida).length;
+  if (c && sd) return 'ce'; if (c) return 'col'; if (sd) return 'sai';
+  if (v.rows.length) return 'out'; if (v.obs) return 'man'; return 'sem';
+}
+function panSt(v){
+  if (!v._total) return { c:'pz', t:v.obs ? 'manutenção' : 'sem cargas' };
+  if (v._feitos === v._total) return { c:'pok', t:'concluído' };
+  if (v._rota) return { c:'pro', t:'em rota '+v._feitos+'/'+v._total };
+  if (v._feitos) return { c:'pex', t:'em execução '+v._feitos+'/'+v._total };
+  return { c:'pag', t:'aguardando' };
+}
+function panGrupos(V, modo){
+  const g = {}; V.forEach(v => (g[panEvento(v)] = g[panEvento(v)] || []).push(v));
+  const leg = '<div class="plegenda"><span class="pst pag"></span>aguardando <span class="pst pex"></span>em execução <span class="pst pro"></span>em rota <span class="pst pok"></span>concluído · clique na placa para ver o detalhe</div>';
+  return leg + PAN_GRUPOS.filter(([k]) => g[k]).map(([k, l, cor]) => {
+    const vs = g[k];
+    return '<div class="pgrupo" style="--gc:'+cor+'"><div class="pghead">'+l+' <b>'+vs.length+'</b></div><div class="'+(modo==='pla'?'ppgrid':'pmgrid')+'">'+
+      vs.map(v => modo === 'pla' ? panPlaca(v) : panMini(v)).join('')+'</div></div>';
+  }).join('');
+}
+function panMini(v){
+  const st = panSt(v), c = v.rows.filter(isColeta).length, sd = v.rows.filter(isSaida).length, o = v._total - c - sd;
+  const pct = v._total ? Math.round(v._feitos*100/v._total) : 0;
+  const nome = String(v.motorista||'').replace(/^px\s*-\s*/i,'').split(' ')[0];
+  return '<div class="pmini '+st.c+'" onclick="panAbrir(\''+v.placa+'\')" title="'+esc((v.motorista||'')+' · '+(v.turno||'')+' · '+st.t)+'">'+
+    '<div class="pplate">'+esc(v.placa)+'</div>'+
+    '<div class="pinfo"><b>'+esc(nome||'—')+'</b><span>'+(c?'<i class="pc">'+c+' col</i>':'')+(sd?'<i class="ps">'+sd+' saí</i>':'')+(o?'<i>'+o+' out</i>':'')+(v._alerts?'<i class="pa">⚠'+v._alerts+'</i>':'')+(v.obs&&v._total?'<i>🔧</i>':'')+'</span></div>'+
+    '<div class="pbar"><i style="width:'+pct+'%"></i></div></div>';
+}
+function panPlaca(v){
+  const st = panSt(v), c = v.rows.filter(isColeta).length, sd = v.rows.filter(isSaida).length;
+  return '<div class="pchip '+st.c+'" onclick="panAbrir(\''+v.placa+'\')" title="'+esc((v.motorista||'')+' · '+st.t+' · '+c+' coletas · '+sd+' saídas'+(v._alerts?' · '+v._alerts+' alertas':''))+'">'+esc(v.placa)+(v._alerts?'<sup>⚠</sup>':'')+'</div>';
+}
+function panAbrir(placa){
+  const v = S.A.V.find(x => x.placa === placa); if (!v) return;
+  modal('<button class="close" onclick="fecharModal()">✕</button><div style="clear:both"></div>'+vcard(v));
 }
 function kpi(cls,l,v,s,pct,tab){
   return '<div class="kpi '+cls+'" onclick="goTab(\''+tab+'\')"><div class="l">'+l+'</div><div class="v">'+v+'</div><div class="s">'+s+'</div>'+(pct!=null?'<div class="bar"><i style="width:'+pct+'%"></i></div>':'')+'</div>';
