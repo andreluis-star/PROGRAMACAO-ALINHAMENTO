@@ -248,7 +248,7 @@ input.i,textarea.i,select.i{width:100%;padding:9px 10px;border:1px solid var(--l
 /* ============================================================
    CONFIGURAÇÃO
    ============================================================ */
-const APP_VERSION = '2026.12.04-3';
+const APP_VERSION = '2026.12.04-4';
 
 // Conferência Geral (Firestore + Auth) — mesmo projeto do conferente.html
 const FB_CONF = {
@@ -773,6 +773,7 @@ function render(){
     '<span class="dot '+(S.invOk?'on':S.invOk===false?'off':'')+'" style="margin-left:6px"></span>Inventário';
   if (!S.lastLoad) return;
   S.A = analisar();
+  publicarAlertasTV(S.A);
   const nAle = S.A.alerts.filter(a => a.nivel !== 'info' || a.tipo === 'semcol').length;
   const nHigh = S.A.alerts.filter(a => a.nivel === 'high').length;
   const b = $('#ale-badge'); b.textContent = nHigh || nAle; b.classList.toggle('hidden', !nAle);
@@ -785,6 +786,19 @@ function render(){
   m.innerHTML = ({pan:viewPan, col:viewCol, sai:viewSai, agd:viewAgd, ale:viewAle, inv:viewInv, d1:viewD1, hoje:viewHoje}[S.tab])() + rodape();
 }
 
+// Publica os ⚠ alertas por placa de HOJE para a TV (NOVO_DASCH/tv-v2.html, tela "Veículos do dia")
+let _tvSig = '', _tvT = null;
+function publicarAlertasTV(A){
+  if (!A || A.R !== fmtD(new Date()) || !auth.currentUser) return;
+  const al = {}; A.V.forEach(v => { if (v._alerts) al[v.placa] = v._alerts; });
+  const sig = A.R+'|'+JSON.stringify(al);
+  if (sig === _tvSig) return;
+  clearTimeout(_tvT);
+  _tvT = setTimeout(() => {
+    fs.collection('dasch_config').doc('veiculos_dia').set({ dia: A.R, alertas: al, atualizadoEm: firebase.firestore.FieldValue.serverTimestamp(), por: auth.currentUser.email || '' })
+      .then(() => { _tvSig = sig; }).catch(e => console.warn('alertas TV', e.message));
+  }, 1500);
+}
 function rodape(){
   const ok = diasOk();
   return '<div class="srcline">Planilha <b>'+esc(S.sheetId.slice(0,12))+'…</b> ('+esc(S.sheetFonte)+') · '+ok.length+' abas lidas ('+esc(ok[0]||'')+' a '+esc(ok[ok.length-1]||'')+') · "Ontem" = '+esc(S.A.P)+' · v'+APP_VERSION+'</div>';
